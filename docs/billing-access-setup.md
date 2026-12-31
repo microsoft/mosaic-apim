@@ -193,8 +193,15 @@ That only shows what it would do. To do it, run the same with `bash setup.sh --a
 in MOSAIC. If a step fails, run it again: it goes on from what it made.
 
 **What it makes is for one table and one MOSAIC installation.** Before it grants anything, it looks at the pool, the
-provider and the service account. If one is deleted or turned off, is for another tenant, audience, identity or table,
-or has been given anything the script didn't give it, the script says what it found and grants nothing. Then:
+provider and the service account, and at what they may do in the project, the dataset and the table. It says what it
+found and grants nothing if one of them:
+
+- is deleted or turned off,
+- is for another tenant, audience, identity or table,
+- can be used by anything else, such as through a key, another provider, or signing keys someone uploaded, or
+- may do anything the script didn't allow, such as change the table.
+
+Then:
 
 - **For a second installation or another table,** add `POOL=<another name>` and `ACCOUNT_NAME=<another name>`.
 - **For a pool or a provider you deleted,** use another name, or bring it back with the command it prints. Google keeps
@@ -204,6 +211,12 @@ Don't add another provider to the pool, or give the account anything else. Googl
 by the provider, so [it advises one provider in each
 pool](https://docs.cloud.google.com/iam/docs/best-practices-for-using-workload-identity-federation). To look at any time
 without changing anything, run `bash setup.sh --check` with the same values.
+
+**What the script can't see,** so ask whoever manages the project if the account or the pool has been there for a while:
+
+- What the account or the pool may do on anything but this project, dataset and table, such as another table.
+- Roles they get from a folder, from the organization, or through a group.
+- Who may use every service account in the project, because of a role on the project itself.
 
 ### Connect it in MOSAIC
 
@@ -257,37 +270,24 @@ First delete the connection in MOSAIC. Then:
 because another role may use it, such as one that renews a Bedrock key. If none does, delete it in IAM. The export and
 its files stay until you delete them.
 
-**Google.** First check that nothing else uses what you're about to delete. In Cloud Shell, run the script with `--check`
-and the values you set it up with, including `POOL` and `ACCOUNT_NAME` if you gave them:
+**Google.** In Cloud Shell, run the script with `--check` and exactly the values you set it up with. If you gave a `POOL`
+and an `ACCOUNT_NAME`, give them again. Without them, the script looks at the setup with the usual names, which can be
+another installation's:
 
 ```bash
 TENANT_ID=<tenant ID> APP_ID_URI=api://<application ID> MOSAIC_OBJECT_ID=<object ID of MOSAIC's API> \
 TABLE=<project>.<dataset>.<table> bash setup.sh --check
 ```
 
-It has to say of the pool, the provider and the account that each is **this script's own, with nothing added**. It can't
-see what the account was given on another table or in another project, so ask whoever manages those.
+It changes nothing. **At the end it shows the commands to run, with the names it just checked,** so you have none to
+fill in:
 
-Then stop MOSAIC. This removes one permission, MOSAIC's own, so it's safe even if something else uses the account:
-
-```bash
-gcloud iam service-accounts remove-iam-policy-binding mosaic-billing-reader@<project>.iam.gserviceaccount.com \
-  --project=<project> --condition=None --role=roles/iam.workloadIdentityUser \
-  --member="principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/mosaic-billing/subject/<object ID of MOSAIC's API>"
-```
-
-**Go on only if the check passed and nobody else uses the account or the pool.** Otherwise leave the rest, because removing
-it would stop them too:
-
-```bash
-bq remove-iam-policy-binding --table=true \
-  --member="serviceAccount:mosaic-billing-reader@<project>.iam.gserviceaccount.com" \
-  --role=roles/bigquery.dataViewer <project>:<dataset>.<table>
-gcloud projects remove-iam-policy-binding <project> --condition=None --role=roles/bigquery.jobUser \
-  --member="serviceAccount:mosaic-billing-reader@<project>.iam.gserviceaccount.com"
-gcloud iam service-accounts delete mosaic-billing-reader@<project>.iam.gserviceaccount.com --project=<project>
-gcloud iam workload-identity-pools delete mosaic-billing --project=<project> --location=global
-```
+- **If the pool, the provider and the account are each "this script's own, with nothing added",** it shows how to undo all
+  of it. Run the first command, which stops MOSAIC. Before you run the others, ask whoever manages the project whether
+  anything else uses the account or the pool. The check [can't see everything](#give-mosaic-access-1).
+- **If it found something else,** it says what, and shows one command at most. That one takes away MOSAIC's permission and
+  leaves the rest. Don't delete the account or the pool before you know what else uses them, because deleting them
+  would stop that too.
 
 **Microsoft Entra ID.** Clear `MOSAIC_BILLING_FEDERATION_AUDIENCE` unless the other cloud's connection still uses it.
 Delete the application if nothing else uses it. Renewing Bedrock keys may.
@@ -304,7 +304,9 @@ Read on 29 and 31 December 2026:
   CloudFormation, [its patterns](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-regexes.html), and
   [access to one folder](https://docs.aws.amazon.com/AmazonS3/latest/userguide/walkthrough1.html).
 - Google: [signing in from Azure](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-other-clouds),
-  [pools](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.locations.workloadIdentityPools) and
-  [one provider in each](https://docs.cloud.google.com/iam/docs/best-practices-for-using-workload-identity-federation),
-  [exporting the bill](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery) and
-  [access to one table](https://docs.cloud.google.com/bigquery/docs/control-access-to-resources-iam).
+  [pools](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.locations.workloadIdentityPools),
+  [providers](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.locations.workloadIdentityPools.providers) and
+  [one in each pool](https://docs.cloud.google.com/iam/docs/best-practices-for-using-workload-identity-federation),
+  [exporting the bill](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery),
+  [access to a table and a dataset](https://docs.cloud.google.com/bigquery/docs/control-access-to-resources-iam) and
+  [how a dataset lists it](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/datasets).

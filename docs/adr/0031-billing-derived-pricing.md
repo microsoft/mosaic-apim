@@ -110,8 +110,9 @@ sign-in to a month's rows, so a reader that comes to need more fails a test.
 
 **The Google script shares nothing.** The pool, its one provider and the service account are for one table and one
 identity. It grants nothing if a name is taken by anything it didn't make for them, because an account keeps what it was
-given before, and Google knows an identity by the pool and not by the provider. The pool and the account carry a note of
-the table, since Google can't list what an account can read.
+given before, and Google knows an identity by the pool and not by the provider. It looks at who can use them, and at
+what they may do in the project, the dataset and the table. The pool and the account carry a note of the table, since
+Google can't list everything an account can read.
 
 **Not known yet.** All of this is tested against stand-ins. No real AWS or Google account has accepted
 the sign-in, or run these files. [Verification](../verification.md#billing-connections) says what the first run has

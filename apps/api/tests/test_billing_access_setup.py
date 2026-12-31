@@ -12,10 +12,12 @@ import gzip
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
+from copy import deepcopy
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, cast
@@ -378,10 +380,11 @@ READER = f"mosaic-billing-reader@{PROJECT}.iam.gserviceaccount.com"
 PLACE = "projects/123456789/locations/global/workloadIdentityPools"
 POOL = f"{PLACE}/mosaic-billing"
 PRINCIPAL = f"principal://iam.googleapis.com/{POOL}/subject/{IDENTITY}"
+BQ_TABLE, BQ_DATASET = TABLE.replace(".", ":", 1), f"{PROJECT}:{DATASET}"
 IMPERSONATE, RUN_QUERIES, READ_TABLE = GRANTS = (
     (READER, "roles/iam.workloadIdentityUser", PRINCIPAL),
     (PROJECT, "roles/bigquery.jobUser", f"serviceAccount:{READER}"),
-    (TABLE.replace(".", ":", 1), "roles/bigquery.dataViewer", f"serviceAccount:{READER}"),
+    (BQ_TABLE, "roles/bigquery.dataViewer", f"serviceAccount:{READER}"),
 )
 VALUES = {
     "TENANT_ID": ENTRA_TENANT, "APP_ID_URI": AUDIENCE, "MOSAIC_OBJECT_ID": IDENTITY, "TABLE": TABLE,
@@ -391,6 +394,7 @@ printf '%s' "$(basename "$0")" >> "$CALLS"
 printf '\\t%s' "$@" >> "$CALLS"
 printf '\\n' >> "$CALLS"
 [[ -z "${BREAKS:-}" || "$*" != *"$BREAKS"* ]] || exit 1
+[[ "$1" != "${REFUSES:-}" ]] || { echo "BigQuery error in $1 operation: refused"; exit 1; }
 case "$*" in
   "projects describe "*) echo 123456789 ;;
   *"workload-identity-pools list "*) cat "$GOOGLE/pools.json" ;;
@@ -399,6 +403,8 @@ case "$*" in
   *"service-accounts get-iam-policy "*) cat "$GOOGLE/account-policy.json" ;;
   *"keys list "*) cat "$GOOGLE/keys.json" ;;
   "projects get-iam-policy "*) cat "$GOOGLE/project-policy.json" ;;
+  "get-iam-policy "*"--table=true"*) cat "$GOOGLE/table-policy.json" ;;
+  "show "*) cat "$GOOGLE/dataset.json" ;;
 esac
 """
 
@@ -434,6 +440,7 @@ class _Google:
         self.keys: list[dict[str, Any]] = []
         self.grants: list[tuple[str, str, str]] = [(PROJECT, "roles/owner", "user:a@example.com")]
         self.requests: list[httpx.Request] = []
+        self.said: dict[str, str] = {}  # what it answers, where that isn't what it should
 
     def take(self, calls: list[list[str]]) -> None:
         for call in calls:
@@ -443,6 +450,17 @@ class _Google:
             command, name = names[-2], names[-1]
             if command == "add-iam-policy-binding":
                 self.grants.append((name, flags["role"], flags["member"]))
+            elif command == "remove-iam-policy-binding":
+                self.grants.remove((name, flags["role"], flags["member"]))
+            elif names[1:4] == ["iam", "workload-identity-pools", "delete"]:
+                [pool] = [item for item in self.pools if item["name"] == f"{PLACE}/{name}"]
+                pool["state"] = "DELETED"
+                self.providers = [
+                    item for item in self.providers if f"/{name}/" not in item["name"]
+                ]
+            elif names[1:4] == ["iam", "service-accounts", "delete"]:
+                [account] = [item for item in self.accounts if item["email"] == name]
+                self.accounts.remove(account)
             elif names[1:4] == ["iam", "workload-identity-pools", "create"]:
                 self.pools.append({
                     "name": f"{PLACE}/{name}", "state": "ACTIVE",
@@ -469,7 +487,19 @@ class _Google:
             {"role": role, "members": [member]} for at, role, member in self.grants if at == on
         ]}
 
-    def write(self, folder: Path, pool: str, account: str) -> None:
+    def dataset(self) -> dict[str, Any]:
+        """The dataset the way BigQuery describes it, which isn't as a policy."""
+
+        return {"kind": "bigquery#dataset", "access": [
+            {"role": "OWNER", "specialGroup": "projectOwners"},
+            {"role": "OWNER", "userByEmail": "a@example.com"},
+            {"view": {"projectId": PROJECT, "datasetId": "another", "tableId": "one"}},
+            *({"role": role, "userByEmail": who.removeprefix("serviceAccount:")}
+              if who.startswith("serviceAccount:") else {"role": role, "iamMember": who}
+              for on, role, who in self.grants if on == f"{PROJECT}:{DATASET}"),
+        ]}
+
+    def write(self, folder: Path, pool: str, account: str, table: str) -> None:
         folder.mkdir(exist_ok=True)
         for name, answer in (
             ("pools", self.pools), ("accounts", self.accounts),
@@ -477,8 +507,14 @@ class _Google:
             ("keys", self.keys),
             ("account-policy", self.policy(f"{account}@{PROJECT}.iam.gserviceaccount.com")),
             ("project-policy", self.policy(PROJECT)),
+            ("table-policy", self.policy(table.replace(".", ":", 1))),
+            ("dataset", self.dataset()),
         ):
-            (folder / f"{name}.json").write_text(json.dumps(answer), encoding="utf-8")
+            # bq can greet someone who's new to it before it answers.
+            hello = "Welcome to BigQuery!\n\n" if name == "dataset" else ""
+            (folder / f"{name}.json").write_text(
+                hello + self.said.get(name, json.dumps(answer)), encoding="utf-8"
+            )
 
     def allows(self, on: str, role: str, who: str) -> bool:
         return (on, role, who) in self.grants
@@ -550,7 +586,7 @@ def _setup(
     google = google or _Google()
     google.write(
         tmp_path / "google", values.get("POOL", "mosaic-billing"),
-        values.get("ACCOUNT_NAME", "mosaic-billing-reader"),
+        values.get("ACCOUNT_NAME", "mosaic-billing-reader"), values.get("TABLE", TABLE),
     )
     tools, calls = tmp_path / "tools", tmp_path / "calls"
     tools.mkdir(exist_ok=True)
@@ -579,7 +615,7 @@ def _setup(
 def _changes(calls: list[list[str]]) -> list[list[str]]:
     """The commands that do more than look."""
 
-    looks = {"list", "describe", "get-iam-policy"}
+    looks = {"list", "describe", "get-iam-policy", "show"}
     return [call for call in calls if not looks.intersection(call)]
 
 
@@ -696,6 +732,10 @@ def _grant(*grant: str) -> Any:
         "issuerUri": f"https://sts.windows.net/{ENTRA_TENANT}",
         "allowedAudiences": [AUDIENCE, "api://another"],
     }), "api://another"),
+    # Keys someone uploaded, which Google then trusts in place of Entra's.
+    (lambda google: google.providers[0]["oidc"].update(jwksJson='{"keys": [{"kid": "one"}]}'),
+     "signing keys that someone uploaded"),
+    (lambda google: google.providers[0]["oidc"].update(somethingNew="x"), "has somethingNew"),
     (_provider(attributeCondition=None), "condition is empty"),
     (_provider(attributeCondition="true || false"), "condition is true || false"),
     (_provider(attributeMapping={"google.subject": "assertion.email"}), "assertion.email"),
@@ -707,7 +747,18 @@ def _grant(*grant: str) -> Any:
      "user:b@example.com has roles/iam.serviceAccountTokenCreator"),
     (_grant(READER, "roles/iam.workloadIdentityUser", f"principalSet://iam.googleapis.com/{POOL}/*"),
      "principalSet://"),
-    (_grant(PROJECT, "roles/editor", f"serviceAccount:{READER}"), "has roles/editor"),
+    (_grant(PROJECT, "roles/editor", f"serviceAccount:{READER}"), "roles/editor on the project"),
+    (_grant(BQ_TABLE, "roles/bigquery.dataOwner", f"serviceAccount:{READER}"),
+     "has roles/bigquery.dataOwner on the table"),
+    (_grant(BQ_DATASET, "OWNER", f"serviceAccount:{READER}"), "has OWNER on the table's whole"),
+    (_grant(BQ_DATASET, "READER", f"serviceAccount:{READER}"), "has READER on the table's whole"),
+    # The identities of a pool can be given roles without any account.
+    (_grant(PROJECT, "roles/bigquery.admin", PRINCIPAL), f"{PRINCIPAL} has roles/bigquery.admin"),
+    (_grant(BQ_TABLE, "roles/bigquery.dataEditor", f"principalSet://iam.googleapis.com/{POOL}/*"),
+     "has roles/bigquery.dataEditor on the table, without the account"),
+    (_grant(BQ_DATASET, "WRITER", PRINCIPAL), "has WRITER on the table's whole dataset, without"),
+    (lambda google: google.said.update({"table-policy": "| a table |"}),
+     "answer about the table-policy can't be read"),
 ])
 def test_the_script_grants_nothing_when_something_isnt_its_own(
     tmp_path: Path, made: _Google, change: Any, says: str
@@ -755,10 +806,82 @@ def test_check_only_looks(tmp_path: Path, made: _Google) -> None:
     assert (done.returncode, _changes(calls)) == (0, []), done.stderr
     assert done.stdout.count("this script's own") == 3
     assert "another table" in done.stdout
-    _another_provider(made)
+    # Someone else's roles on the same table and dataset aren't its business.
+    made.grants += [(BQ_TABLE, "roles/bigquery.dataOwner", "serviceAccount:x@example.com"),
+                    (BQ_DATASET, "WRITER", "serviceAccount:x@example.com")]
     done, calls = _setup(tmp_path, "--check", google=made)
+    assert (done.returncode, _changes(calls)) == (0, []), done.stderr
+
+
+def _shown(printed: str) -> list[list[str]]:
+    """The commands that the script shows and doesn't run."""
+
+    return [shlex.split(line) for line in printed.splitlines()
+            if line.startswith(("  gcloud ", "  bq "))]
+
+
+@needs_bash
+def test_the_commands_that_undo_a_setup_are_for_the_one_that_was_checked(
+    tmp_path: Path, made: _Google
+) -> None:
+    first = deepcopy(vars(made))
+    second = {"POOL": "mosaic-second", "ACCOUNT_NAME": "mosaic-second-reader"}
+    assert _setup(tmp_path, "--apply", google=made, **second)[0].returncode == 0
+    assert (len(made.grants), len(made.accounts)) == (len(first["grants"]) + 3, 3)
+    done, calls = _setup(tmp_path, "--check", google=made, **second)
+    assert (done.returncode, _changes(calls)) == (0, []), done.stderr
+    undo = _shown(done.stdout)
+    assert len(undo) == 5
+    made.take(undo[:1])
+    # The first one is enough to stop MOSAIC.
+    assert len(made.grants) == len(first["grants"]) + 2
+    assert not any("roles/iam.workloadIdentityUser" == role and "mosaic-second" in on
+                   for on, role, _ in made.grants)
+    made.take(undo[1:])
+    [pool] = [item for item in made.pools if item["name"].endswith("/mosaic-second")]
+    assert pool["state"] == "DELETED"
+    made.pools.remove(pool)
+    assert vars(made) == first
+
+
+@needs_bash
+def test_a_setup_with_something_added_only_gets_the_command_that_stops_mosaic(
+    tmp_path: Path, made: _Google
+) -> None:
+    second = {"POOL": "mosaic-second", "ACCOUNT_NAME": "mosaic-second-reader"}
+    assert _setup(tmp_path, "--apply", google=made, **second)[0].returncode == 0
+    email = f"mosaic-second-reader@{PROJECT}.iam.gserviceaccount.com"
+    made.grants.append((BQ_DATASET, "OWNER", f"serviceAccount:{email}"))
+    done, calls = _setup(tmp_path, "--check", google=made, **second)
+    assert (done.returncode, _changes(calls), _shown(done.stdout)) == (2, [], [])
+    assert "has OWNER on the table's whole dataset" in done.stderr
+    assert "Don't delete it" in done.stderr
+    before = list(made.grants)
+    [stop] = _shown(done.stderr)
+    made.take([stop])
+    [gone] = [grant for grant in before if grant not in made.grants]
+    assert gone == (email, "roles/iam.workloadIdentityUser",
+                    PRINCIPAL.replace("mosaic-billing", "mosaic-second"))
+
+
+@needs_bash
+@pytest.mark.parametrize(("name", "value"), [
+    ("TABLE", OTHER_TABLE), ("MOSAIC_OBJECT_ID", "55555555-5555-4555-8555-555555555555"),
+])
+def test_forgetting_the_names_of_a_second_setup_shows_nothing_to_run_on_the_first(
+    tmp_path: Path, made: _Google, name: str, value: str
+) -> None:
+    done, calls = _setup(tmp_path, "--check", google=made, **{name: value})
     assert (done.returncode, _changes(calls)) == (2, [])
-    assert "another provider, github" in done.stderr
+    assert _shown(done.stdout + done.stderr) == []
+
+
+@needs_bash
+def test_what_google_says_when_it_refuses_is_shown(tmp_path: Path, made: _Google) -> None:
+    done, calls = _setup(tmp_path, "--apply", google=made, REFUSES="show")
+    assert done.returncode == 1
+    assert "BigQuery error in show operation" in done.stderr
+    assert _granted(calls) == []
 
 
 @needs_bash

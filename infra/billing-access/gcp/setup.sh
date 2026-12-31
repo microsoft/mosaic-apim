@@ -12,7 +12,7 @@
 #
 # The pool, its provider and the service account are for this one table and this one identity. If the
 # names are taken by anything else, --apply grants nothing and says what it found. --check only looks,
-# and changes nothing.
+# changes nothing, and shows the commands that undo the setup it looked at.
 # -E, so that a step that fails inside a function is explained too.
 set -Eeuo pipefail
 
@@ -53,6 +53,7 @@ TABLE_NAME="${BASH_REMATCH[3]}"
 [[ "$ACCOUNT_NAME" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] \
   || fail "ACCOUNT_NAME has to be 6 to 30 lowercase letters, digits or hyphens."
 ACCOUNT="${ACCOUNT_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+BQ_TABLE="${PROJECT_ID}:${DATASET}.${TABLE_NAME}"
 ISSUER="https://sts.windows.net/${TENANT_ID}"
 CONDITION="assertion.sub == '${MOSAIC_OBJECT_ID}'"
 # Written on the pool and the account, so that a later run knows what they're for. Google can't list
@@ -60,22 +61,28 @@ CONDITION="assertion.sub == '${MOSAIC_OBJECT_ID}'"
 MADE_FOR="Made by MOSAIC's setup.sh, only for ${TABLE}"
 (( ${#MADE_FOR} <= 256 )) || fail "TABLE is too long. Google keeps 256 characters of what the script notes."
 
+show() { printf '  '; printf '%q ' "$@"; printf '\n'; }
+
 # Shows a command, and runs it only with --apply.
 run() {
-  printf '  '; printf '%q ' "$@"; printf '\n'
+  show "$@"
   if [[ "$MODE" == apply ]]; then "$@"; fi
 }
 
-# Keeps what Google answers under a name, for compare.
-ask() { "${@:2}" --project="$PROJECT_ID" --format=json > "$ANSWERS/$1.json"; }
+# Keeps what Google answers under a name, for compare. bq writes its errors where its answers go.
+ask() {
+  "${@:2}" > "$ANSWERS/$1.json" < /dev/null || { cat "$ANSWERS/$1.json" >&2; return 1; }
+}
 
-# Says which of the pool, the provider and the account are there. If one isn't exactly what this
-# script makes, or something else can use it, it says so instead and fails.
+# Says what's there of what this script makes: the pool, the provider, the account and the three grants.
+# If one isn't exactly as the script makes it, has something added, or can be used by something else, it
+# says that too, and fails.
 compare() {
   python3 - "$ANSWERS" "$POOL" "$PROVIDER" "$ACCOUNT" "$PROJECT_ID" "$MADE_FOR" "$ISSUER" \
     "$APP_ID_URI" "$CONDITION" "$PRINCIPAL" <<'PYTHON'
 import json
 import os
+import re
 import sys
 
 (
@@ -90,7 +97,14 @@ def answer(name):
     if not os.path.exists(path):
         return None
     with open(path, encoding="utf-8") as file:
-        return json.load(file)
+        text = file.read()
+    # bq can greet someone who's new to it before it answers.
+    start = re.search(r"^[\[{]", text, re.MULTILINE)
+    try:
+        return json.JSONDecoder().raw_decode(text, start.start() if start else 0)[0]
+    except ValueError:
+        wrong.append(f"Google's answer about the {name} can't be read, so it can't be checked.")
+        return None
 
 
 def last(resource):
@@ -117,9 +131,9 @@ where = f"--project={project} --location=global"
 for pool in answer("pools") or []:
     if last(pool) != pool_name:
         continue
-    there.append("pool")
     if usable(f"The pool {pool_name}", pool,
               f"gcloud iam workload-identity-pools undelete {pool_name} {where}"):
+        there.append("pool")
         same(f"The description of the pool {pool_name}", pool.get("description"), made_for)
 
 for provider in answer("providers") or []:
@@ -140,13 +154,21 @@ for provider in answer("providers") or []:
     same("The provider's condition", provider.get("attributeCondition"), condition)
     same("The provider's mapping", provider.get("attributeMapping"),
          {"google.subject": "assertion.sub"})
+    if oidc.get("jwksJson"):
+        wrong.append("The provider has signing keys that someone uploaded. Google then trusts those and not "
+                     "Entra's, so whoever has them could sign in as MOSAIC.")
+    for name in sorted(set(oidc) - {"issuerUri", "allowedAudiences", "jwksJson"}):
+        if oidc[name]:
+            wrong.append(f"The provider has {name}, which this script doesn't set.")
 
+for_this_table = False
 for account in answer("accounts") or []:
     if account["email"] != account_email:
         continue
     there.append("account")
     if account.get("disabled"):
         wrong.append(f"The account {account_email} is turned off.")
+    for_this_table = account.get("description") == made_for
     same(f"The description of the account {account_email}", account.get("description"), made_for)
 
 
@@ -157,12 +179,37 @@ def grants(policy):
             yield member, binding["role"] + limited
 
 
+reader = f"serviceAccount:{account_email}"
+pool_path = principal.partition(":")[2].partition("/subject/")[0]
+
+
+def check(member, role, on):
+    # The identities of a pool can be given roles of their own, without the account.
+    if member.lower() == reader.lower():
+        wrong.append(f"The account has {role} on {on}.")
+    elif member.partition(":")[2].startswith(pool_path + "/"):
+        wrong.append(f"{member} has {role} on {on}, without the account.")
+
+
 for member, role in grants(answer("account-policy")):
-    if (member, role) != (principal, "roles/iam.workloadIdentityUser"):
+    if (member, role) == (principal, "roles/iam.workloadIdentityUser"):
+        # With another table's note, this is another setup of the same MOSAIC, and not the one to stop.
+        if for_this_table:
+            there.append("sign-in")
+    else:
         wrong.append(f"{member} has {role} on the account.")
-for member, role in grants(answer("project-policy")):
-    if member.lower() == f"serviceAccount:{account_email}".lower() and role != "roles/bigquery.jobUser":
-        wrong.append(f"The account has {role} on the project.")
+for name, made, on in (
+    ("project-policy", "roles/bigquery.jobUser", "the project"),
+    ("table-policy", "roles/bigquery.dataViewer", "the table"),
+):
+    for member, role in grants(answer(name)):
+        if (member.lower(), role) == (reader.lower(), made):
+            there.append(name)
+        else:
+            check(member, role, on)
+for entry in (answer("dataset") or {}).get("access", []):
+    member = entry.get("iamMember") or f"serviceAccount:{entry.get('userByEmail')}"
+    check(member, entry.get("role"), "the table's whole dataset")
 if keys := answer("keys"):
     wrong.append(f"The account has {len(keys)} key(s) that someone can sign in with.")
 
@@ -175,9 +222,43 @@ PYTHON
 
 # Stops before anything is granted, unless what's there is this script's own and nobody else's.
 only_ours() {
-  THERE=" $(compare) " || fail "that isn't what this script makes for this table and identity, so it granted
+  THERE=" $(compare) " && return
+  if [[ "$MODE" == check ]]; then
+    if there sign-in; then
+      echo "To stop MOSAIC and leave everything else as it is, run:" >&2
+      stop_mosaic >&2
+    fi
+    fail "that isn't only what this script makes for this table and identity. Don't delete it before you know
+what else uses it."
+  fi
+  fail "that isn't what this script makes for this table and identity, so it granted
 nothing. Use names that are free, with POOL=<name> and ACCOUNT_NAME=<name>. Or, if this is an earlier setup
 of yours, undo it first. docs/billing-access-setup.md says how."
+}
+
+stop_mosaic() {
+  show gcloud iam service-accounts remove-iam-policy-binding "$ACCOUNT" --project="$PROJECT_ID" \
+    --role=roles/iam.workloadIdentityUser --condition=None --member="$PRINCIPAL"
+}
+
+# Shows how to undo what's there, with the names that were just checked. It runs none of it.
+show_undo() {
+  echo
+  echo "To undo this setup, run these in this order. The first stops MOSAIC. Run the others only if nobody else"
+  echo "uses the account or the pool:"
+  if there sign-in; then stop_mosaic; fi
+  if there table-policy; then
+    show bq remove-iam-policy-binding --project_id="$PROJECT_ID" --table=true \
+      --member="serviceAccount:${ACCOUNT}" --role=roles/bigquery.dataViewer "$BQ_TABLE"
+  fi
+  if there project-policy; then
+    show gcloud projects remove-iam-policy-binding "$PROJECT_ID" --role=roles/bigquery.jobUser \
+      --condition=None --member="serviceAccount:${ACCOUNT}"
+  fi
+  if there account; then show gcloud iam service-accounts delete "$ACCOUNT" --project="$PROJECT_ID"; fi
+  if there pool; then
+    show gcloud iam workload-identity-pools delete "$POOL" --project="$PROJECT_ID" --location=global
+  fi
 }
 
 there() { [[ "$THERE" == *" $1 "* ]]; }
@@ -214,17 +295,25 @@ if [[ "$MODE" != plan ]]; then
   echo "Looking at what's there:"
   ANSWERS="$(mktemp -d)"
   trap 'rm -rf "$ANSWERS"' EXIT
-  ask pools gcloud iam workload-identity-pools list --location=global --show-deleted
-  ask accounts gcloud iam service-accounts list
-  only_ours
+  ask pools gcloud iam workload-identity-pools list --format=json \
+    --project="$PROJECT_ID" --location=global --show-deleted
+  ask accounts gcloud iam service-accounts list --format=json --project="$PROJECT_ID"
+  # Only finds out what else there is to ask about. What's wrong is said once, at the end.
+  THERE=" $(compare 2> /dev/null) " || true
   if there pool; then
-    ask providers gcloud iam workload-identity-pools providers list \
-      --location=global --workload-identity-pool="$POOL" --show-deleted
+    ask providers gcloud iam workload-identity-pools providers list --format=json \
+      --project="$PROJECT_ID" --location=global --workload-identity-pool="$POOL" --show-deleted
   fi
   if there account; then
-    ask account-policy gcloud iam service-accounts get-iam-policy "$ACCOUNT"
-    ask keys gcloud iam service-accounts keys list --iam-account="$ACCOUNT" --managed-by=user
-    gcloud projects get-iam-policy "$PROJECT_ID" --format=json > "$ANSWERS/project-policy.json"
+    ask account-policy gcloud iam service-accounts get-iam-policy "$ACCOUNT" --format=json \
+      --project="$PROJECT_ID"
+    ask keys gcloud iam service-accounts keys list --format=json \
+      --project="$PROJECT_ID" --iam-account="$ACCOUNT" --managed-by=user
+  fi
+  if there pool || there account; then
+    ask project-policy gcloud projects get-iam-policy "$PROJECT_ID" --format=json
+    ask table-policy bq get-iam-policy --project_id="$PROJECT_ID" --table=true "$BQ_TABLE"
+    ask dataset bq show --project_id="$PROJECT_ID" --format=prettyjson "${PROJECT_ID}:${DATASET}"
   fi
   only_ours
   for name in pool provider account; do
@@ -233,8 +322,10 @@ if [[ "$MODE" != plan ]]; then
   done
 fi
 if [[ "$MODE" == check ]]; then
-  echo "Nothing was changed. This can't see what the account was given on another table or in another"
-  echo "project, or who may use every account in the project."
+  echo "Nothing was changed. This can't see what the account or the pool was given on anything else, such as"
+  echo "another table or project, or gets through a group, a folder or the organization. Nor can it see who may"
+  echo "use every account in the project."
+  if there pool || there account; then show_undo; fi
   exit 0
 fi
 
@@ -270,7 +361,7 @@ run gcloud projects add-iam-policy-binding "$PROJECT_ID" \
   --member="serviceAccount:${ACCOUNT}"
 run bq add-iam-policy-binding --project_id="$PROJECT_ID" --table=true \
   --member="serviceAccount:${ACCOUNT}" --role=roles/bigquery.dataViewer \
-  "${PROJECT_ID}:${DATASET}.${TABLE_NAME}"
+  "$BQ_TABLE"
 
 if [[ "$MODE" == plan ]]; then
   echo
