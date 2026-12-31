@@ -207,6 +207,8 @@ const api = {
   listEnvironmentFindings: vi.fn(),
   listGateways: vi.fn(),
   listModelApis: vi.fn(),
+  listModelPools: vi.fn(),
+  getModelClasses: vi.fn(),
   updateModelApiCatalog: vi.fn(),
   linkPublicationModelApi: vi.fn(),
   deletePublication: vi.fn(),
@@ -341,6 +343,7 @@ describe('ModelsPage', () => {
       compatibility: [],
       updatedAt: null,
     })
+    api.listModelPools.mockResolvedValue([])
     api.listModelApis.mockResolvedValue([])
     api.listPublications.mockResolvedValue([])
     api.listModelEndpoints.mockResolvedValue([])
@@ -419,6 +422,15 @@ describe('ModelsPage', () => {
     expect(await screen.findByText('No model APIs imported yet')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Forward in test' }))
     expect(await screen.findByRole('button', { name: 'Register endpoint' })).toBeVisible()
+  })
+
+  it('opens the classes of every model', async () => {
+    const user = userEvent.setup()
+    api.getModelClasses.mockResolvedValue({ revision: null, classes: [{ key: 'small', label: 'Small' }], assignments: [] })
+    renderPage()
+    await user.click(screen.getByRole('button', { name: 'Classes' }))
+    expect(await screen.findByRole('heading', { name: 'Classes' })).toBeVisible()
+    expect(screen.getByTestId('location')).toHaveTextContent('tab=classes')
   })
 
   it('keeps a pending plan attached to its section until it can be reviewed', async () => {

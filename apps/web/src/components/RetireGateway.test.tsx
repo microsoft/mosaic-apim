@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -372,6 +372,26 @@ describe('RetireGateway', () => {
     expect(step.getByRole('link', { name: 'Open Plant assistant' })).toHaveAttribute('href', '/models?tab=published&selected=pub_1')
     await userEvent.click(step.getByRole('button', { name: 'It was cut off, and the gateway is gone' }))
     expect(step.getByRole('button', { name: 'Report as gone' })).toBeVisible()
+  })
+
+  it('offers an unpublish by itself once a save lets go of the lock, and then stops asking', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const free = assistant({ state: 'notAttached', since: ago(25), blockedReason: null, canUnpublish: true })
+      const over = { ...waiting, gatewayInApim: false, readyAt: ago(1) }
+      show({ ...over, publications: [{ ...free, canUnpublish: false, runStartedAt: ago(0.01), blockedMessage: 'An apply or mutation is already running.' }] })
+      expect(await screen.findByRole('button', { name: 'Unpublish Plant assistant' })).toBeDisabled()
+      expect(await title()).toBe('Something is in the way')
+      api.getSelfHostedRetirement.mockResolvedValue({ ...over, publications: [free] })
+      await act(() => vi.advanceTimersByTimeAsync(5000))
+      expect(screen.getByRole('button', { name: 'Unpublish Plant assistant' })).toBeEnabled()
+      expect(await title()).toBe('Unpublish what’s on it')
+      const asked = api.getSelfHostedRetirement.mock.calls.length
+      await act(() => vi.advanceTimersByTimeAsync(HOUR))
+      expect(api.getSelfHostedRetirement).toHaveBeenCalledTimes(asked)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says an unpublish that the report allowed never finished, and offers nothing else for it', async () => {

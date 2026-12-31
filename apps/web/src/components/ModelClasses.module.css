@@ -1,0 +1,86 @@
+.muted { color: var(--mosaic-text-muted); }
+.page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+/* Clear of the bar that stays at the top of the window. */
+.notice { scroll-margin-top: 96px; }
+.split { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(220px, 280px); align-items: start; }
+
+.card {
+  min-width: 0;
+  padding: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
+  border: 1px solid var(--mosaic-border);
+  border-radius: 8px;
+  background: var(--mosaic-surface);
+  box-shadow: var(--mosaic-shadow);
+}
+.card h2 { margin: 0; }
+.card :global(.fui-Select) { min-width: 0; max-width: 100%; }
+.card :global(.fui-Select__select) { min-width: 0; }
+
+.head { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; justify-content: space-between; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.sub { display: block; color: var(--mosaic-text-muted); font-size: 12px; overflow-wrap: anywhere; }
+
+.table { width: 100%; border-collapse: collapse; }
+.table th {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--mosaic-border);
+  color: var(--mosaic-text-muted);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+.table td { padding: 10px 8px; border-bottom: 1px solid var(--mosaic-border-soft); vertical-align: top; overflow-wrap: anywhere; }
+.table td:last-child { width: 38%; min-width: 210px; }
+.changed td { background: var(--mosaic-surface-subtle); }
+.suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  margin-top: 4px;
+  color: var(--mosaic-text-muted);
+  font-size: 12px;
+}
+
+.classes { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.classes li { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.classes li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+
+.save {
+  position: sticky;
+  bottom: 12px;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border: 1px solid var(--mosaic-border);
+  border-radius: 8px;
+  /* Solid, because the list scrolls beneath it. */
+  background: var(--mosaic-surface-solid);
+  box-shadow: var(--mosaic-shadow);
+}
+
+.editor { display: grid; gap: 12px; }
+.editorRow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 8px; align-items: end; }
+.editorRow :global(.fui-Input) { min-width: 0; }
+
+@media (max-width: 1100px) { .split { grid-template-columns: minmax(0, 1fr); } }
+
+/* Each model becomes a short block, so its class is never off the side of a phone. */
+@media (max-width: 700px) {
+  .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table tr { display: grid; gap: 2px; padding: 12px 0; border-bottom: 1px solid var(--mosaic-border-soft); }
+  .table td { padding: 0; border: 0; }
+  .table .changed { background: var(--mosaic-surface-subtle); }
+  .table .changed td { background: none; }
+  .table td:last-child { width: auto; min-width: 0; padding-top: 6px; }
+  .editorRow { grid-template-columns: minmax(0, 1fr) auto; }
+  .editorRow > :nth-child(2) { grid-column: 1; grid-row: 2; }
+}

@@ -176,6 +176,7 @@ from mosaic_api.integrations.teams import (
     WorkflowEndpointPolicy,
 )
 from mosaic_api.main import create_app
+from mosaic_api.model_classes import ModelClass, ModelClassChoice, ModelClassSettingsUpdate
 from mosaic_api.model_lifecycle import ProposalContextUpdate
 from mosaic_api.model_pools import (
     ModelPoolCreate,
@@ -256,6 +257,7 @@ from mosaic_api.services.directory import Actor
 from mosaic_api.services.feature_readiness import gateway_usage_probe
 from mosaic_api.services.mcp_endpoints import build_mcp_client_factory
 from mosaic_api.services.mcp_publishing import McpPublishingService
+from mosaic_api.services.model_classes import ModelClassService
 from mosaic_api.services.model_deployments import ModelDeploymentService
 from mosaic_api.services.model_lifecycle import ModelLifecycleService
 from mosaic_api.services.model_pools import ModelPoolService
@@ -4783,6 +4785,51 @@ def origins_for(port: int) -> list[str]:
     return [f"http://localhost:{port}", f"http://127.0.0.1:{port}"]
 
 
+async def seed_model_classes(app: FastAPI, services: DemoServices, estate: Estate) -> None:
+    """Give half the models a class, so the page shows some that have none and some suggestions."""
+
+    actor = Actor(ADMIN.object_id, TENANT_ID)
+    classes: ModelClassService = app.state.model_class_service
+    made = {
+        item.id: item.created_at
+        for item in await services.gateway_repository.list_model_apis(TENANT_ID)
+    }
+    chosen = [
+        ModelClassChoice(
+            resource=EntitlementResource(
+                kind=EntitlementResourceKind.MODEL_API, id=estate.model_apis[name]
+            ),
+            class_key=key,
+            model_created_at=made[estate.model_apis[name]],
+        )
+        for name, key in (("GPT-4o", "standard"), ("GPT-4o mini", "small"), ("Phi-4", "small"))
+    ]
+    chosen += [
+        ModelClassChoice(
+            resource=EntitlementResource(
+                kind=EntitlementResourceKind.POOL_MODEL, id=model.id, scope_id=pool.id
+            ),
+            class_key="frontier",
+        )
+        for pool in await services.gateway_repository.list_model_pools(TENANT_ID)
+        for model in pool.models
+        if model.display_name == "Claude Opus 4.5"
+    ]
+    meanings = {"frontier": "The newest and most capable", "small": "Cheap and quick"}
+    current = await classes.get(actor)
+    await classes.save(
+        actor,
+        ModelClassSettingsUpdate(
+            revision=current.revision,
+            classes=[
+                ModelClass(key=item.key, label=item.label, description=meanings.get(item.key))
+                for item in current.classes
+            ],
+            assignments=chosen,
+        ),
+    )
+
+
 async def seed_model_discovery(app: FastAPI, estate: Estate) -> None:
     """Read the fictional account twice, so versions arrive, change, and leave its catalog."""
     actor = Actor(ADMIN.object_id, TENANT_ID)
@@ -5011,6 +5058,7 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
             demo_app.state.demo_services = services
             try:
                 estate = await seed_estate(services, TENANT_ID)
+                await seed_model_classes(demo_app, services, estate)
                 await seed_model_discovery(demo_app, estate)
                 await seed_government_discovery(demo_app, estate)
                 admin = Actor(ADMIN.object_id, TENANT_ID)
