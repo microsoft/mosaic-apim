@@ -321,10 +321,11 @@ file. Nothing is published until you publish it.
 - **A model that's already published can't be changed while the rule is shared.** You can't take someone's access away
   either, because that reaches the gateway with the next Apply. To cut all access at once, unpublish the model. To keep
   the model:
-  1. Give the connection a rule of its own, or delete it.
+  1. Give every connection that uses the rule another one, or delete it. MOSAIC names them all.
   2. In the Claude Console, change the old rule's scope from `org:admin` to `workspace:inference`. MOSAIC can't see
      whether you did. If you don't, the gateway can still get a token that manages your organization.
-  3. Apply again.
+  3. Apply again. You don't have to wait for the token that the gateway already has. Applying neither ends that token
+     nor makes it last longer.
 - **Those refusals don't stop the gateways.** A published gateway signs in to Anthropic by itself, without asking MOSAIC.
   If the rule lets it in too, it can get a token that manages your whole Anthropic organization. In the Claude Console,
   do one of these:
@@ -332,9 +333,12 @@ file. Nothing is published until you publish it.
     that names no object ID lets in every identity in your tenant.
   - Archive the rule, and give every connection that uses it a new one.
 
-  A gateway can use a token it already has until that expires. After that its calls to Claude fail, until you publish the
-  models from [an endpoint with a rule of its own](model-endpoints.md#sign-in-to-anthropic-without-a-key). MOSAIC can't
-  apply models that sign in this way yet, so no gateway it has published is affected today.
+  After either one, the gateway's calls to Claude fail once its token runs out, until you publish the models from
+  [an endpoint with a rule of its own](model-endpoints.md#sign-in-to-anthropic-without-a-key).
+- **Don't count on a change at Anthropic to end a token that a gateway already has.** The gateway can use it until it
+  expires. That takes as long as the rule's token lifetime, which is 24 hours at most. The gateway may still have it if
+  you unpublish a model and publish it again from the same endpoint before then.
+- MOSAIC can't apply models that sign in this way yet, so no gateway it has published is affected today.
 - **A token is used for one check or one fetch.** It stays in memory and is never stored, logged or shown. If it runs
   out during a fetch, MOSAIC signs in once more and starts both reports again, and then gives up. So a month that takes
   longer to read than a token lasts can't be fetched. Give the rule a longer token lifetime if that happens.

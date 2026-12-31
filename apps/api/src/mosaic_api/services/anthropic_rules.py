@@ -23,8 +23,8 @@ RULE_SCOPE = "anthropic-sign-in-rules"
 RULE_BUSY = "MOSAIC is saving another Anthropic sign-in rule. Try again in a moment."
 # Around a save. ``nullcontext`` is one that guards nothing.
 Saving = Callable[[], AbstractAsyncContextManager[None]]
-# The name of a tenant's billing connection that signs in with a rule, if there is one.
-BillingRuleUser = Callable[[str, str], Awaitable[str | None]]
+# The names of a tenant's billing connections that sign in with a rule.
+BillingRuleUsers = Callable[[str, str], Awaitable[list[str]]]
 # What to do about it, before an endpoint is saved and after. A saved one keeps its rule.
 NEEDS_A_RULE = "Create a rule for this endpoint."
 NEEDS_AN_ENDPOINT = "Register another endpoint with a rule of its own."
@@ -79,25 +79,32 @@ async def endpoint_with_rule(
 
 
 async def refuse_billing_rule(
-    find: BillingRuleUser | None, tenant_id: str, rule_id: str, *, instead: str, **details: str
+    find: BillingRuleUsers | None, tenant_id: str, rule_id: str, *, instead: str, **details: str
 ) -> None:
     """Raise if a gateway would sign in with a rule that MOSAIC reads billing figures with."""
 
-    name = await find(tenant_id, rule_id) if find is not None else None
-    if name is not None:
+    names = await find(tenant_id, rule_id) if find is not None else []
+    if names:
+        *others, last = names
+        who = (
+            f"The billing connections {', '.join(others)} and {last} sign in"
+            if others
+            else f"The billing connection {last} signs in"
+        )
         raise ConflictError(
-            f"The billing connection {name} signs in with this rule, which can manage the whole "
-            f"Anthropic organization. A gateway must never have it. {instead}",
+            f"{who} with this rule, which can manage the whole Anthropic organization. "
+            f"A gateway must never have it. {instead}",
             details={**details, "reason": "ruleInUse"},
         )
 
 
-async def billing_connection_with_rule(
+async def billing_connections_with_rule(
     pricing: PricingRepository, tenant_id: str, rule_id: str
-) -> str | None:
-    """The name of a billing connection that signs in with this rule."""
+) -> list[str]:
+    """The names of the billing connections that sign in with this rule. Several can share one."""
 
-    for connection in await pricing.list_anthropic_billing_connections(tenant_id):
-        if same_rule(connection.sign_in.rule_id, rule_id):
-            return connection.name
-    return None
+    return [
+        connection.name
+        for connection in await pricing.list_anthropic_billing_connections(tenant_id)
+        if same_rule(connection.sign_in.rule_id, rule_id)
+    ]

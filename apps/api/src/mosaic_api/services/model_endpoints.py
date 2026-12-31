@@ -178,7 +178,7 @@ from mosaic_api.repositories import (
 from mosaic_api.services.anthropic_rules import (
     NEEDS_A_RULE,
     NEEDS_AN_ENDPOINT,
-    BillingRuleUser,
+    BillingRuleUsers,
     Saving,
     refuse_billing_rule,
     rule_lease,
@@ -487,7 +487,7 @@ class ModelEndpointService:
         key_store: KeyStore | None = None,
         connection_validator: ConnectionValidator | None = None,
         scanner_factory: ScannerFactory | None = None,
-        billing_rule_user: BillingRuleUser | None = None,
+        billing_rule_users: BillingRuleUsers | None = None,
     ) -> None:
         self._repository = repository
         self._gateways = gateway_repository
@@ -510,7 +510,7 @@ class ModelEndpointService:
         # Finds a vault through an endpoint's own Azure connection, as Azure Government needs.
         self._vault_locator_factory = vault_locator_factory
         # Names the billing connection that signs in to Anthropic with a rule, if one does.
-        self._billing_rule_user = billing_rule_user
+        self._billing_rule_users = billing_rule_users
         # None where this deployment has no Key Vault of its own: an administrator then gives the
         # URI of a secret they stored, and MOSAIC refuses to take a key.
         self._key_store = key_store
@@ -1187,7 +1187,7 @@ class ModelEndpointService:
         self, tenant_id: str, federation: AnthropicFederation, instead: str
     ) -> None:
         await refuse_billing_rule(
-            self._billing_rule_user,
+            self._billing_rule_users,
             tenant_id,
             federation.rule_id,
             instead=instead,

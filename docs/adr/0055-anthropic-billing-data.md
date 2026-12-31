@@ -183,9 +183,15 @@ as the script, with the same code, and the file they make goes through the same 
   - The price is that every later change to a published model waits while its rule is shared, also one that takes
     someone's access away. An unticked gateway already has the same effect
     ([ADR 0043](0043-token-exchange-for-other-clouds.md#anthropic)). So the refusal names the ways out. Unpublishing cuts
-    all access at once, and never looks at the rule. To keep the model, the connection gets a rule of its own or is
-    deleted, and the old rule loses the `org:admin` scope. MOSAIC can't check that last step: once billing has left a
-    rule, nothing in MOSAIC's records says what it can do.
+    all access at once, and never looks at the rule. To keep the model, every connection with the rule gets another one
+    or is deleted, and the rule loses the `org:admin` scope. MOSAIC can't check that last step: once billing has left a
+    rule, nothing in MOSAIC's records says what it can do. A different endpoint is only a way out for a model that isn't
+    published yet, because a publication keeps its endpoint.
+  - A token that a gateway already has can outlive all of this, for 24 hours at most.
+    [Anthropic's reference](https://platform.claude.com/docs/en/api/organization/federation/rules/archive) says that
+    archiving a rule doesn't end its tokens. It doesn't say what changing one does, so MOSAIC expects the same. The
+    refusal says so, and that nobody has to wait: an Apply keeps the key the token is cached under, so it neither ends
+    the token nor renews it. Waiting would only hold back a change that takes someone's access away.
   - **None of this stops a gateway that's already published.** It trades its token at Anthropic by itself, without asking
     MOSAIC. If the rule lets in both identities, the gateway can get a token that manages the organization. MOSAIC can't
     read or change the rule, so an administrator has to end that at Anthropic. Either they take only the gateways' object

@@ -164,7 +164,7 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.services.anthropic_rules import (
     NEEDS_AN_ENDPOINT,
-    BillingRuleUser,
+    BillingRuleUsers,
     refuse_billing_rule,
 )
 from mosaic_api.services.apply_recovery import (
@@ -402,12 +402,15 @@ _OPENAI_FIELD_LABELS = {
 
 
 # The scope has to go too. MOSAIC can't read a rule, so it can't tell that billing's old one still
-# manages the organization.
+# manages the organization. An Apply keeps the key the gateway's token is cached under, so it
+# neither drops the token nor renews it.
 _WAYS_OUT = (
     "This model is already published, so no change to it can be applied, not even one that takes "
-    "someone's access away. To cut all access at once, unpublish the model. To keep it, give the "
-    "billing connection a rule of its own or delete it, take the org:admin scope off this rule in "
-    "the Claude Console, then apply again."
+    "someone's access away. To cut all access at once, unpublish the model. To keep it, give every "
+    "billing connection that uses this rule another one or delete it, take the org:admin scope off "
+    "this rule in the Claude Console, then apply again. The gateway can use a token it already has "
+    f"until that expires, up to {anthropic_federation.LONGEST_TOKEN_SECONDS // 3600} hours later. "
+    "Applying doesn't change that, so don't wait for it."
 )
 
 
@@ -802,10 +805,10 @@ class PublishingService:
         blocked_list: BlockedListGate | None = None,
         self_hosted_evidence: EvidenceReader | None = None,
         counted_calls: CountedCalls | None = None,
-        billing_rule_user: BillingRuleUser | None = None,
+        billing_rule_users: BillingRuleUsers | None = None,
     ) -> None:
         self._repository = repository
-        self._billing_rule_user = billing_rule_user
+        self._billing_rule_users = billing_rule_users
         self._cost_centers = cost_center_repository
         # What a new blocked list holds. Without it, a list MOSAIC creates blocks nothing until
         # the budget check writes it.
@@ -1078,10 +1081,11 @@ class PublishingService:
             return
         published = publication.may_own_gateway_state()
         await refuse_billing_rule(
-            self._billing_rule_user,
+            self._billing_rule_users,
             endpoint.tenant_id,
             federation.rule_id,
-            instead=f"{NEEDS_AN_ENDPOINT} {_WAYS_OUT}" if published else NEEDS_AN_ENDPOINT,
+            # A publication keeps its endpoint, so another one is no way out.
+            instead=_WAYS_OUT if published else NEEDS_AN_ENDPOINT,
             publicationId=publication.id,
             modelEndpointId=endpoint.id,
         )

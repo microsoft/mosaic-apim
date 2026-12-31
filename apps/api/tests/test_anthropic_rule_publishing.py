@@ -8,15 +8,18 @@ Microsoft Entra or Azure.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from functools import partial
 
 import pytest
+from mosaic_api.billing_pricing import AnthropicBillingSignIn
 from mosaic_api.domain import ModelEndpointUpdate, PublicationUpdate, PublishRunStatus
 from mosaic_api.errors import ConflictError
 from mosaic_api.integrations import generative_protocols
-from mosaic_api.services.anthropic_rules import billing_connection_with_rule
+from mosaic_api.services.anthropic_rules import billing_connections_with_rule
 from test_anthropic_api import SONNET
 from test_anthropic_billing_connection import BODY, PATH, SIGN_IN, World, _app
 from test_anthropic_federation import _create, _federation, _harness
@@ -25,15 +28,18 @@ from test_key_publishing import KeyHarness
 
 # The endpoint's, as Anthropic takes it: whatever its capitals.
 SHARED = SIGN_IN.model_copy(update={"rule_id": "fdrl_01FICTIONAL"})
-REFUSED = (
+WHY = (
     "The billing connection Claude signs in with this rule, which can manage the whole Anthropic "
-    "organization. A gateway must never have it. Register another endpoint with a rule of its own."
+    "organization. A gateway must never have it."
 )
+REFUSED = f"{WHY} Register another endpoint with a rule of its own."
+# A published model keeps its endpoint, so another one is no way out.
 WAYS_OUT = (
     " This model is already published, so no change to it can be applied, not even one that takes "
-    "someone's access away. To cut all access at once, unpublish the model. To keep it, give the "
-    "billing connection a rule of its own or delete it, take the org:admin scope off this rule in "
-    "the Claude Console, then apply again."
+    "someone's access away. To cut all access at once, unpublish the model. To keep it, give every "
+    "billing connection that uses this rule another one or delete it, take the org:admin scope off "
+    "this rule in the Claude Console, then apply again. The gateway can use a token it already has "
+    "until that expires, up to 24 hours later. Applying doesn't change that, so don't wait for it."
 )
 
 
@@ -56,15 +62,26 @@ async def _publisher(world: World) -> tuple[KeyHarness, str]:
     """A gateway, and a draft of a model on an endpoint that signs in without a key."""
 
     harness = await _harness(world=world.keys)
-    harness.service._billing_rule_user = partial(billing_connection_with_rule, world.repository)
+    look = partial(billing_connections_with_rule, world.repository)
+    harness.service._billing_rule_users = look
     return harness, await harness.publish(SONNET)
 
 
-async def _share(world: World) -> str:
-    connection = await world.connect()
-    [saved] = world.repository.anthropic_billing_connections.values()
-    saved.sign_in = SHARED
+async def _share(world: World, name: str = "Claude") -> str:
+    connection = await world.connect(name)
+    _move(world, connection.id, SHARED)
     return connection.id
+
+
+def _move(world: World, connection_id: str, sign_in: AnthropicBillingSignIn) -> None:
+    saved = world.repository.anthropic_billing_connections[(ACTOR.tenant_id, connection_id)]
+    saved.sign_in = sign_in
+
+
+def _token_keys(harness: KeyHarness) -> set[str]:
+    """What the gateway keeps its Anthropic tokens under."""
+
+    return set(re.findall(r"mosaic-exchange:[0-9a-f]{32}", json.dumps(harness.apim.written)))
 
 
 async def _refused(ask: Callable[[], Awaitable[object]]) -> str:
@@ -155,10 +172,10 @@ async def test_a_published_model_that_came_to_share_the_rule_has_its_ways_out(
     assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
     plan = await service.plan(ACTOR, publication_id)
     connection_id = await _share(world)
-    written = dict(harness.apim.written)
-    assert await _refused(lambda: service.plan(ACTOR, publication_id)) == REFUSED + WAYS_OUT
+    written, kept_under = dict(harness.apim.written), _token_keys(harness)
+    assert await _refused(lambda: service.plan(ACTOR, publication_id)) == WHY + WAYS_OUT
     apply = partial(service.apply, ACTOR, publication_id, plan.id)
-    assert await _refused(apply) == REFUSED + WAYS_OUT
+    assert await _refused(apply) == WHY + WAYS_OUT
     assert harness.apim.written == written
 
     if way_out == "unpublish":
@@ -174,8 +191,28 @@ async def test_a_published_model_that_came_to_share_the_rule_has_its_ways_out(
     if way_out == "delete":
         await world.billing.delete(ACTOR, connection_id)
     else:
-        [saved] = world.repository.anthropic_billing_connections.values()
-        saved.sign_in = SIGN_IN
+        _move(world, connection_id, SIGN_IN)
+    assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+    # Why nobody has to wait for the old token before they apply: it's found as before.
+    assert _token_keys(harness) == kept_under and len(kept_under) == 1
+
+
+async def test_every_connection_with_the_rule_is_named_and_has_to_go(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _prove(monkeypatch)
+    harness, publication_id = await _publisher(world)
+    assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+    shared = [await _share(world, name) for name in ("Claude", "Research", "Sales")]
+    review = partial(harness.service.plan, ACTOR, publication_id)
+    for named in (
+        "The billing connections Claude, Research and Sales sign in with this rule, which can ",
+        "The billing connections Research and Sales sign in with this rule, which can ",
+        "The billing connection Sales signs in with this rule, which can ",
+    ):
+        said = await _refused(review)
+        assert said.startswith(named) and said.endswith(WAYS_OUT)
+        await world.billing.delete(ACTOR, shared.pop(0))
     assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
 
 
@@ -184,7 +221,7 @@ async def test_a_saved_endpoint_needs_another_one_and_a_new_one_another_rule(
 ) -> None:
     harness, _ = await _publisher(world)
     endpoints = harness.world.service
-    endpoints._billing_rule_user = partial(billing_connection_with_rule, world.repository)
+    endpoints._billing_rule_users = partial(billing_connections_with_rule, world.repository)
     await _share(world)
     change = ModelEndpointUpdate.model_validate({"anthropic": {"usProcessingOnly": True}})
     # Its rule can't change, so another endpoint has to have the other rule.
@@ -199,6 +236,6 @@ async def test_a_saved_endpoint_needs_another_one_and_a_new_one_another_rule(
 def test_the_api_gives_publishing_the_same_look_at_billings_rules() -> None:
     with _app(["Admin"]) as client:
         assert client.post(PATH, json=BODY).status_code == 201
-        look = client.app.state.publishing_service._billing_rule_user  # type: ignore[attr-defined]
-        assert asyncio.run(look(ACTOR.tenant_id, SIGN_IN.rule_id)) == "Claude"
-        assert asyncio.run(look(ACTOR.tenant_id, "fdrl_01Another")) is None
+        look = client.app.state.publishing_service._billing_rule_users  # type: ignore[attr-defined]
+        assert asyncio.run(look(ACTOR.tenant_id, SIGN_IN.rule_id)) == ["Claude"]
+        assert asyncio.run(look(ACTOR.tenant_id, "fdrl_01Another")) == []
