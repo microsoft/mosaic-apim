@@ -29,7 +29,7 @@ to understand the boundaries, then follow the guide for the task you need to per
 | Put the ordinary APIs in a gateway on record | [Ordinary APIs](apis.md) |
 | Register endpoints, check runtime readiness, or explicitly create an Azure model deployment | [Model endpoints](model-endpoints.md) |
 | Watch for new models, and deploy them by policy with or without asking | [Onboard new models](model-onboarding.md) |
-| Label models, and write a cost center's rules for new ones. API only, and nothing runs the rules yet | [Classify models and write rules](model-adoption.md) |
+| Label models, and write a cost center's rules for new ones. Rules are API only, and nothing runs them yet | [Classify models and write rules](model-adoption.md) |
 | See which providers work today, or add one | [Model providers](model-providers.md) |
 | Get a Google Cloud project ready for Gemini on Vertex AI | [Set up Google Cloud](google-vertex-setup.md) |
 | Publish or unpublish an individual model through a reviewed plan | [Model publishing](model-publishing.md) |

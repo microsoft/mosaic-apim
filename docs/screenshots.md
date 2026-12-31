@@ -517,6 +517,7 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-model-discovery` | Console | Model endpoints → **Model discovery**, every version with its change, catalog, deployment, publication, access and draft | Light | Discover model changes |
 | `console-model-discovery-government` | Console | Model endpoints → the Azure Government account → **Model discovery**, one new version open with its source, region and cloud | Light | Discover changes in Azure Government |
 | `console-model-discovery-draft` | Console | The same page filtered to **New or changed**, one version open with a saved draft for three cost centers | Dark | Draft a rollout |
+| `console-model-classes` | Console | `/models?tab=classes`, every fictional model with those that have no class first, two with a suggestion, and the list of classes; nothing is saved | Light | Model classes |
 | `console-new-models` | Console | `/models?tab=newModels`, the plan for fictional gpt-4.1 waiting for approval, with its checks, AI summary and history | Light | New models |
 | `console-new-model-stopped` | Console | The same section with Phi-4-mini-instruct selected: an automatic policy stopped because the price list has no price | Dark | Automation that stops when unsure |
 | `console-onboarding-policies` | Console | `/models?tab=newModels&view=policies`, the automatic **Foundry open models** policy selected | Dark | Onboarding policies |
