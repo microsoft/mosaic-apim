@@ -3713,8 +3713,8 @@ class SelfHostedRetirementPublication(MosaicModel):
     since: datetime | None = None
     # The latest sign after ``since`` that the gateway still ran.
     answered_at: datetime | None = None
-    # When a run that hasn't finished started. Nothing marks one whose process died, so this is how
-    # an administrator tells.
+    # When a run that hasn't finished started, or when another change took the publication's lock.
+    # Nothing marks one whose process died, so this is how an administrator tells.
     run_started_at: datetime | None = None
     # Who can call it. Once it's closed, who could: a copy that was cut off may still answer them.
     callers: list[str] = Field(default_factory=list)
