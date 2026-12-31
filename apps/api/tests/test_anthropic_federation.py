@@ -105,11 +105,15 @@ def world() -> KeyWorld:
 
 
 async def _harness(
-    *, ticked: str | None = APIM_PRINCIPAL_ID, governed: bool = False, sku: str | None = None
+    *,
+    ticked: str | None = APIM_PRINCIPAL_ID,
+    governed: bool = False,
+    sku: str | None = None,
+    world: KeyWorld | None = None,
 ) -> KeyHarness:
     """A gateway, and a keyless endpoint that lists it with the object ID in ``ticked``."""
 
-    harness = KeyHarness(governed=governed)
+    harness = KeyHarness(governed=governed, world=world)
     if sku is not None:
         harness.apim.sku_name = sku
     await harness.setup()

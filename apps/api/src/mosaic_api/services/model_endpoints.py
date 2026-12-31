@@ -175,7 +175,14 @@ from mosaic_api.repositories import (
     GatewayRepository,
     ModelEndpointRepository,
 )
-from mosaic_api.services.anthropic_rules import Saving, rule_lease
+from mosaic_api.services.anthropic_rules import (
+    NEEDS_A_RULE,
+    NEEDS_AN_ENDPOINT,
+    BillingRuleUser,
+    Saving,
+    refuse_billing_rule,
+    rule_lease,
+)
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.environments import load_environment_catalog
 from mosaic_api.services.model_access import (
@@ -480,7 +487,7 @@ class ModelEndpointService:
         key_store: KeyStore | None = None,
         connection_validator: ConnectionValidator | None = None,
         scanner_factory: ScannerFactory | None = None,
-        billing_rule_user: Callable[[str, str], Awaitable[str | None]] | None = None,
+        billing_rule_user: BillingRuleUser | None = None,
     ) -> None:
         self._repository = repository
         self._gateways = gateway_repository
@@ -1158,7 +1165,7 @@ class ModelEndpointService:
 
         name = (request.name or "").strip() or ANTHROPIC_LABEL
         async with rule_lease(self._gateways, actor.tenant_id) as saving:
-            await self._refuse_billing_rule(actor.tenant_id, federation)
+            await self._refuse_billing_rule(actor.tenant_id, federation, NEEDS_A_RULE)
             return await self._register_keyless(
                 actor,
                 request,
@@ -1176,21 +1183,16 @@ class ModelEndpointService:
                 saving,
             )
 
-    async def _refuse_billing_rule(self, tenant_id: str, federation: AnthropicFederation) -> None:
-        """A rule that can read billing figures can manage the whole Anthropic organization."""
-
-        name = (
-            await self._billing_rule_user(tenant_id, federation.rule_id)
-            if self._billing_rule_user is not None
-            else None
+    async def _refuse_billing_rule(
+        self, tenant_id: str, federation: AnthropicFederation, instead: str
+    ) -> None:
+        await refuse_billing_rule(
+            self._billing_rule_user,
+            tenant_id,
+            federation.rule_id,
+            instead=instead,
+            field="anthropic.federation.ruleId",
         )
-        if name is not None:
-            raise ConflictError(
-                f"The billing connection {name} signs in with this rule, which can manage the "
-                "whole Anthropic organization. A gateway must never have it. Create a rule for "
-                "this endpoint.",
-                details={"field": "anthropic.federation.ruleId", "reason": "ruleInUse"},
-            )
 
     async def _register_keyless_openai(
         self, actor: Actor, request: ModelEndpointCreate, settings: OpenAiSettings
@@ -1642,7 +1644,9 @@ class ModelEndpointService:
                 )
             settings = updated_settings(endpoint.anthropic, request.anthropic)
             if settings is not None and settings.federation is not None:
-                await self._refuse_billing_rule(endpoint.tenant_id, settings.federation)
+                await self._refuse_billing_rule(
+                    endpoint.tenant_id, settings.federation, NEEDS_AN_ENDPOINT
+                )
             changes["anthropic"] = settings
             if request.anthropic is not None and request.anthropic.gateways is not None:
                 await self._require_seen_identities(endpoint, request.anthropic.gateways)

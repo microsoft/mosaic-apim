@@ -946,6 +946,9 @@ It goes by what you tick:
   You need to do that once for gateways last checked before MOSAIC v0.4.0.
 - A gateway with only user-assigned identities can't be ticked, because the sign-in doesn't use those.
 - If the rule itself is wrong, the first call still fails with a `502`.
+- The review and Apply also refuse a model if a billing connection uses the endpoint's rule. MOSAIC doesn't let
+  you set that up, so you'd only see it with records that an earlier version saved. [Pricing](pricing.md#anthropic-let-mosaic-fetch-a-month)
+  has what to do.
 
 One endpoint holds one rule ID. Anthropic recommends a rule for each identity, so for several gateways you
 can register an endpoint for each. To share one endpoint, use a rule whose condition lists every object ID.

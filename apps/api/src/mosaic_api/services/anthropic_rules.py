@@ -3,14 +3,15 @@
 The rule MOSAIC reads billing figures with gives tokens that manage the whole Anthropic
 organization, so no gateway may sign in with it. Whoever saves a rule holds ``rule_lease``, asks
 here first, and saves inside what the lease gives. A billing connection asks again each time before
-it signs in.
+it signs in, and so do a model's review and Apply. Those need no lease: their endpoint is already
+saved, so a connection that's being saved sees its rule.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
-from mosaic_api.errors import UpstreamError
+from mosaic_api.errors import ConflictError, UpstreamError
 from mosaic_api.repositories.base import (
     GatewayRepository,
     ModelEndpointRepository,
@@ -22,6 +23,11 @@ RULE_SCOPE = "anthropic-sign-in-rules"
 RULE_BUSY = "MOSAIC is saving another Anthropic sign-in rule. Try again in a moment."
 # Around a save. ``nullcontext`` is one that guards nothing.
 Saving = Callable[[], AbstractAsyncContextManager[None]]
+# The name of a tenant's billing connection that signs in with a rule, if there is one.
+BillingRuleUser = Callable[[str, str], Awaitable[str | None]]
+# What to do about it, before an endpoint is saved and after. A saved one keeps its rule.
+NEEDS_A_RULE = "Create a rule for this endpoint."
+NEEDS_AN_ENDPOINT = "Register another endpoint with a rule of its own."
 
 
 @asynccontextmanager
@@ -70,6 +76,20 @@ async def endpoint_with_rule(
         if federation is not None and same_rule(federation.rule_id, rule_id):
             return endpoint.name
     return None
+
+
+async def refuse_billing_rule(
+    find: BillingRuleUser | None, tenant_id: str, rule_id: str, *, instead: str, **details: str
+) -> None:
+    """Raise if a gateway would sign in with a rule that MOSAIC reads billing figures with."""
+
+    name = await find(tenant_id, rule_id) if find is not None else None
+    if name is not None:
+        raise ConflictError(
+            f"The billing connection {name} signs in with this rule, which can manage the whole "
+            f"Anthropic organization. A gateway must never have it. {instead}",
+            details={**details, "reason": "ruleInUse"},
+        )
 
 
 async def billing_connection_with_rule(

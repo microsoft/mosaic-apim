@@ -671,6 +671,7 @@ def create_app(
             environment_repository=environment_repository,
             cost_center_repository=cost_center_repository,
             blocked_list=blocked_list,
+            billing_rule_user=partial(billing_connection_with_rule, pricing_repository),
         )
         mcp_publishing_service = McpPublishingService(
             gateway_repository,

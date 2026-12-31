@@ -316,9 +316,16 @@ file. Nothing is published until you publish it.
 - **A rule is for billing or for gateways, never both.** MOSAIC refuses a new connection, or a change to how one signs
   in, if an endpoint's gateways use its rule. It refuses a new endpoint with a rule that a connection uses. If the two
   come to share one some other way, **MOSAIC refuses to sign in for billing**. **Check access** and every fetch fail, and
-  say which endpoint has the rule. You can still rename the connection or turn its schedule off. MOSAIC can't see a rule
-  that something else uses.
-- **That refusal doesn't stop the gateways.** A published gateway signs in to Anthropic by itself, without asking MOSAIC.
+  say which endpoint has the rule. You can still rename the connection or turn its schedule off. MOSAIC also refuses to
+  review or apply a model from that endpoint. MOSAIC can't see a rule that something else uses.
+- **A model that's already published can't be changed while the rule is shared.** You can't take someone's access away
+  either, because that reaches the gateway with the next Apply. To cut all access at once, unpublish the model. To keep
+  the model:
+  1. Give the connection a rule of its own, or delete it.
+  2. In the Claude Console, change the old rule's scope from `org:admin` to `workspace:inference`. MOSAIC can't see
+     whether you did. If you don't, the gateway can still get a token that manages your organization.
+  3. Apply again.
+- **Those refusals don't stop the gateways.** A published gateway signs in to Anthropic by itself, without asking MOSAIC.
   If the rule lets it in too, it can get a token that manages your whole Anthropic organization. In the Claude Console,
   do one of these:
   - Take only the gateways' object IDs off the rule. **Make sure that the API's own object ID is still on it.** A rule

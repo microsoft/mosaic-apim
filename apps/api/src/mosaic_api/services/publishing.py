@@ -162,6 +162,11 @@ from mosaic_api.repositories import (
     GatewayRepository,
     ModelEndpointRepository,
 )
+from mosaic_api.services.anthropic_rules import (
+    NEEDS_AN_ENDPOINT,
+    BillingRuleUser,
+    refuse_billing_rule,
+)
 from mosaic_api.services.apply_recovery import (
     KEYS_NOT_LOOKED_UP,
     Keys,
@@ -394,6 +399,16 @@ _OPENAI_FIELD_LABELS = {
     "serviceAccountId": "OpenAI service account ID",
     "entraAudience": "Microsoft Entra application ID URI",
 }
+
+
+# The scope has to go too. MOSAIC can't read a rule, so it can't tell that billing's old one still
+# manages the organization.
+_WAYS_OUT = (
+    "This model is already published, so no change to it can be applied, not even one that takes "
+    "someone's access away. To cut all access at once, unpublish the model. To keep it, give the "
+    "billing connection a rule of its own or delete it, take the org:admin scope off this rule in "
+    "the Claude Console, then apply again."
+)
 
 
 def _require_covered_gateway(endpoint: ModelEndpoint, gateway: Gateway) -> None:
@@ -787,8 +802,10 @@ class PublishingService:
         blocked_list: BlockedListGate | None = None,
         self_hosted_evidence: EvidenceReader | None = None,
         counted_calls: CountedCalls | None = None,
+        billing_rule_user: BillingRuleUser | None = None,
     ) -> None:
         self._repository = repository
+        self._billing_rule_user = billing_rule_user
         self._cost_centers = cost_center_repository
         # What a new blocked list holds. Without it, a list MOSAIC creates blocks nothing until
         # the budget check writes it.
@@ -1047,6 +1064,27 @@ class PublishingService:
 
         if endpoint.ticks_gateways() and endpoint.sign_in() == "incompleteFederation":
             raise not_azure(endpoint.name)
+
+    async def _refuse_billing_rule(
+        self, publication: Publication, endpoint: ModelEndpoint
+    ) -> None:
+        """Refuse an Anthropic sign-in rule that MOSAIC also reads billing figures with.
+
+        That also holds back a change that takes someone's access away, so it says how to go on.
+        """
+
+        federation = endpoint.anthropic.federation if endpoint.anthropic is not None else None
+        if federation is None:
+            return
+        published = publication.may_own_gateway_state()
+        await refuse_billing_rule(
+            self._billing_rule_user,
+            endpoint.tenant_id,
+            federation.rule_id,
+            instead=f"{NEEDS_AN_ENDPOINT} {_WAYS_OUT}" if published else NEEDS_AN_ENDPOINT,
+            publicationId=publication.id,
+            modelEndpointId=endpoint.id,
+        )
 
     def _require_external_execution(self, endpoint: ModelEndpoint) -> None:
         """Refuse every write until a real gateway has shown the whole path works."""
@@ -1469,6 +1507,7 @@ class PublishingService:
         endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
         external = endpoint.is_governed_external()
         self._require_own_sign_in(endpoint)
+        await self._refuse_billing_rule(publication, endpoint)
         if _external_blockers(endpoint):
             return await self._plan_external(actor, publication, endpoint)
         publication = _with_endpoint_settings(publication, endpoint)
@@ -2835,6 +2874,7 @@ class PublishingService:
         self._require_external_execution(endpoint)
         if publication.access_state == "unknown":
             raise ConflictError("Recover this publication's interrupted apply before applying")
+        await self._refuse_billing_rule(publication, endpoint)
         publication = _with_endpoint_settings(publication, endpoint)
         gateway = await self._load_gateway(actor, publication.gateway_id)
         external = endpoint.is_governed_external()
@@ -2931,6 +2971,8 @@ class PublishingService:
             latest = await self._load_endpoint(actor, publication.model_endpoint_id)
             _require_covered_gateway(latest, gateway)
             openai_federation.require_reviewed_sign_in(publication, latest)
+            # Billing can't take a saved endpoint's rule, but an API from before it checked could.
+            await self._refuse_billing_rule(publication, latest)
         run = self._claim(actor, publication, plan, owner)
         # If an operator released this lock meanwhile, stop before anything is saved.
         await self._assert_lock(publication, run)

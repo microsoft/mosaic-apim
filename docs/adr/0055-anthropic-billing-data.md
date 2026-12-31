@@ -175,12 +175,23 @@ as the script, with the same code, and the file they make goes through the same 
     the look took longer than the lease, nothing is saved.
   - Later changes are refused only where they touch those settings: how a connection signs in, or an endpoint's Anthropic
     settings. So a schedule that can only fail can be turned off.
+  - Publishing looks too. A review refuses a model whose endpoint signs in with a billing connection's rule. Apply looks
+    with its first checks, and again just before it starts. It doesn't hold the lease, because its endpoint is already
+    saved. A connection that's being saved sees that endpoint and is refused, and an endpoint's rule can't change. So the
+    two can share a rule only through a record that was written without these checks, such as by an API from before them.
+    That API doesn't take the lease either.
+  - The price is that every later change to a published model waits while its rule is shared, also one that takes
+    someone's access away. An unticked gateway already has the same effect
+    ([ADR 0043](0043-token-exchange-for-other-clouds.md#anthropic)). So the refusal names the ways out. Unpublishing cuts
+    all access at once, and never looks at the rule. To keep the model, the connection gets a rule of its own or is
+    deleted, and the old rule loses the `org:admin` scope. MOSAIC can't check that last step: once billing has left a
+    rule, nothing in MOSAIC's records says what it can do.
   - **None of this stops a gateway that's already published.** It trades its token at Anthropic by itself, without asking
-    MOSAIC, and publishing doesn't look for a shared rule. If the rule lets in both identities, the gateway can get a
-    token that manages the organization. MOSAIC can't read or change the rule, so an administrator has to end that at
-    Anthropic. Either they take only the gateways' object IDs off the rule and leave the API's on it, because a rule that
-    names none lets in the whole tenant. Or they archive it, and give every connection that uses it a new one. No gateway
-    MOSAIC has published does this yet, because Apply is still off for models that sign in this way.
+    MOSAIC. If the rule lets in both identities, the gateway can get a token that manages the organization. MOSAIC can't
+    read or change the rule, so an administrator has to end that at Anthropic. Either they take only the gateways' object
+    IDs off the rule and leave the API's on it, because a rule that names none lets in the whole tenant. Or they archive
+    it, and give every connection that uses it a new one. No gateway MOSAIC has published does this yet, because Apply is
+    still off for models that sign in this way.
 - What Anthropic answers to a failed sign-in is never repeated, because it could quote the request.
 
 **The identity is the API's system-assigned one**, for a person's fetch and for the schedule, because both use the same

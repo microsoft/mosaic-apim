@@ -1,0 +1,204 @@
+"""A model isn't published with the Anthropic sign-in rule MOSAIC reads billing figures with.
+
+Neither side can save the other's rule, so only a record that was written without that guard, such
+as one of an earlier API, gets here. ``_share`` writes such a record. Nothing is sent to Anthropic,
+Microsoft Entra or Azure.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from functools import partial
+
+import pytest
+from mosaic_api.domain import ModelEndpointUpdate, PublicationUpdate, PublishRunStatus
+from mosaic_api.errors import ConflictError
+from mosaic_api.integrations import generative_protocols
+from mosaic_api.services.anthropic_rules import billing_connection_with_rule
+from test_anthropic_api import SONNET
+from test_anthropic_billing_connection import BODY, PATH, SIGN_IN, World, _app
+from test_anthropic_federation import _create, _federation, _harness
+from test_key_endpoints import ACTOR
+from test_key_publishing import KeyHarness
+
+# The endpoint's, as Anthropic takes it: whatever its capitals.
+SHARED = SIGN_IN.model_copy(update={"rule_id": "fdrl_01FICTIONAL"})
+REFUSED = (
+    "The billing connection Claude signs in with this rule, which can manage the whole Anthropic "
+    "organization. A gateway must never have it. Register another endpoint with a rule of its own."
+)
+WAYS_OUT = (
+    " This model is already published, so no change to it can be applied, not even one that takes "
+    "someone's access away. To cut all access at once, unpublish the model. To keep it, give the "
+    "billing connection a rule of its own or delete it, take the org:admin scope off this rule in "
+    "the Claude Console, then apply again."
+)
+
+
+def _prove(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Open Apply for this sign-in, as evidence from a real gateway would."""
+
+    monkeypatch.setattr(
+        generative_protocols,
+        "RUNTIME_PROOFS",
+        tuple(replace(p, record="offline-test") for p in generative_protocols.RUNTIME_PROOFS),
+    )
+
+
+@pytest.fixture
+def world() -> World:
+    return World()
+
+
+async def _publisher(world: World) -> tuple[KeyHarness, str]:
+    """A gateway, and a draft of a model on an endpoint that signs in without a key."""
+
+    harness = await _harness(world=world.keys)
+    harness.service._billing_rule_user = partial(billing_connection_with_rule, world.repository)
+    return harness, await harness.publish(SONNET)
+
+
+async def _share(world: World) -> str:
+    connection = await world.connect()
+    [saved] = world.repository.anthropic_billing_connections.values()
+    saved.sign_in = SHARED
+    return connection.id
+
+
+async def _refused(ask: Callable[[], Awaitable[object]]) -> str:
+    with pytest.raises(ConflictError) as raised:
+        await ask()
+    assert raised.value.details["reason"] == "ruleInUse"
+    return raised.value.summary
+
+
+@pytest.mark.parametrize("proven", [False, True])
+async def test_a_review_refuses_the_rule_billing_uses(
+    world: World, monkeypatch: pytest.MonkeyPatch, proven: bool
+) -> None:
+    if proven:
+        _prove(monkeypatch)
+    harness, publication_id = await _publisher(world)
+    await _share(world)
+    assert await _refused(lambda: harness.service.plan(ACTOR, publication_id)) == REFUSED
+    assert harness.apim.written == {}
+
+
+@pytest.mark.parametrize("stale", [False, True])
+async def test_a_reviewed_plan_is_not_applied_once_billing_has_its_rule(
+    world: World, monkeypatch: pytest.MonkeyPatch, stale: bool
+) -> None:
+    _prove(monkeypatch)
+    harness, publication_id = await _publisher(world)
+    plan = await harness.service.plan(ACTOR, publication_id)
+    await _share(world)
+    if stale:
+        # Said first: a new review, which a changed publication needs, would be refused too.
+        change = PublicationUpdate(display_name="Another name")
+        await harness.service.update(ACTOR, publication_id, change)
+    apply = partial(harness.service.apply, ACTOR, publication_id, plan.id)
+    assert await _refused(apply) == REFUSED
+    assert harness.apim.written == {}
+
+
+async def test_a_connection_that_turns_up_while_apply_runs_its_checks_stops_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _prove(monkeypatch)
+    harness, publication_id = await _publisher(world)
+    plan = await harness.service.plan(ACTOR, publication_id)
+    shared: list[str] = []
+
+    async def meanwhile() -> None:
+        shared.append(await _share(world))
+
+    apply = partial(harness.service.apply, ACTOR, publication_id, plan.id)
+    assert await _refused(partial(apply, authorize=meanwhile)) == REFUSED
+    assert len(shared) == 1
+    assert harness.apim.written == {}
+    # Nothing was started, so a later Apply isn't held up.
+    await world.billing.delete(ACTOR, shared[0])
+    run = await harness.apply(publication_id)
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
+
+
+async def test_billing_cannot_take_the_rule_between_the_review_and_the_apply(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Why Apply doesn't hold the lease on rules: the endpoint is saved, so billing sees it."""
+
+    _prove(monkeypatch)
+    harness, publication_id = await _publisher(world)
+    plan = await harness.service.plan(ACTOR, publication_id)
+    refusals: list[str] = []
+
+    async def meanwhile() -> None:
+        with pytest.raises(ConflictError, match="Claude without a key sign in with this") as said:
+            await world.connect(signIn=SHARED.model_dump(by_alias=True))
+        refusals.append(said.value.summary)
+
+    run = await harness.service.apply(ACTOR, publication_id, plan.id, authorize=meanwhile)
+    await harness.service.wait_for_idle()
+    finished = await harness.service.get_run(ACTOR, run.id)
+    assert (len(refusals), finished.status) == (1, PublishRunStatus.SUCCEEDED)
+
+
+@pytest.mark.parametrize("way_out", ["another rule", "delete", "unpublish"])
+async def test_a_published_model_that_came_to_share_the_rule_has_its_ways_out(
+    world: World, monkeypatch: pytest.MonkeyPatch, way_out: str
+) -> None:
+    _prove(monkeypatch)
+    harness, publication_id = await _publisher(world)
+    service = harness.service
+    assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+    plan = await service.plan(ACTOR, publication_id)
+    connection_id = await _share(world)
+    written = dict(harness.apim.written)
+    assert await _refused(lambda: service.plan(ACTOR, publication_id)) == REFUSED + WAYS_OUT
+    apply = partial(service.apply, ACTOR, publication_id, plan.id)
+    assert await _refused(apply) == REFUSED + WAYS_OUT
+    assert harness.apim.written == written
+
+    if way_out == "unpublish":
+        review = await service.plan_unpublish(ACTOR, publication_id)
+        run = await service.unpublish(ACTOR, publication_id, review.id)
+        await service.wait_for_idle()
+        assert (await service.get_run(ACTOR, run.id)).status == PublishRunStatus.SUCCEEDED
+        publication = await service.get_publication(ACTOR, publication_id)
+        assert not publication.may_own_gateway_state()
+        # It's a draft again, so what's said about a published model is gone.
+        assert await _refused(lambda: service.plan(ACTOR, publication_id)) == REFUSED
+        return
+    if way_out == "delete":
+        await world.billing.delete(ACTOR, connection_id)
+    else:
+        [saved] = world.repository.anthropic_billing_connections.values()
+        saved.sign_in = SIGN_IN
+    assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+
+
+async def test_a_saved_endpoint_needs_another_one_and_a_new_one_another_rule(
+    world: World,
+) -> None:
+    harness, _ = await _publisher(world)
+    endpoints = harness.world.service
+    endpoints._billing_rule_user = partial(billing_connection_with_rule, world.repository)
+    await _share(world)
+    change = ModelEndpointUpdate.model_validate({"anthropic": {"usProcessingOnly": True}})
+    # Its rule can't change, so another endpoint has to have the other rule.
+    update = partial(endpoints.update, ACTOR, harness.endpoint_id, change)
+    assert await _refused(update) == REFUSED
+    new = _create(_federation(ruleId=SHARED.rule_id), name="Second")
+    said = await _refused(lambda: endpoints.register(ACTOR, new))
+    assert said.startswith(REFUSED.partition(" Register")[0])
+    assert said.endswith(" Create a rule for this endpoint.")
+
+
+def test_the_api_gives_publishing_the_same_look_at_billings_rules() -> None:
+    with _app(["Admin"]) as client:
+        assert client.post(PATH, json=BODY).status_code == 201
+        look = client.app.state.publishing_service._billing_rule_user  # type: ignore[attr-defined]
+        assert asyncio.run(look(ACTOR.tenant_id, SIGN_IN.rule_id)) == "Claude"
+        assert asyncio.run(look(ACTOR.tenant_id, "fdrl_01Another")) is None
