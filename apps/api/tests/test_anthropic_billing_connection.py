@@ -296,6 +296,7 @@ async def test_only_a_request_id_is_repeated_as_one(
         {**SIGNED_IN, "token_type": None},
         {**SIGNED_IN, "access_token": ""},
         {**SIGNED_IN, "access_token": 7},
+        {**SIGNED_IN, "access_token": f"{TOKEN} more"},
         [TOKEN],
         None,
     ],
@@ -344,6 +345,65 @@ async def test_only_scopes_fit_to_show_are_shown(world: World) -> None:
     world.anthropic.said["scope"] = f"foo:read-only org:admin {TOKEN}"
     result = await world.billing.check(ACTOR, connection.id)
     assert (result.status, result.details["scope"], result.warnings) == ("ready", "org:admin", [])
+
+
+@pytest.mark.parametrize("scope", [[], {}, False, 0, True, 7, ["org:admin"], {"org:admin": True}])
+async def test_a_scope_that_is_not_text_is_not_an_answer(world: World, scope: Any) -> None:
+    world.anthropic.said["scope"] = scope
+    for ask in (world.read, partial(world.connector.check, SIGN_IN)):
+        with pytest.raises(UpstreamError, match="isn't in the form"):
+            await ask()
+    assert world.anthropic.asked == []
+
+
+@pytest.mark.parametrize("said", [{"scope": None}, {"scope": ""}, {}])
+async def test_a_scope_anthropic_leaves_out_is_a_warning(
+    world: World, said: dict[str, Any]
+) -> None:
+    del world.anthropic.said["scope"]
+    world.anthropic.said |= said
+    result = await world.connector.check(SIGN_IN)
+    assert (result.status, result.details["scope"]) == ("ready", None)
+    assert result.warnings == ["Anthropic didn't say which scope the token has."]
+
+
+@pytest.mark.parametrize("others", [9, 10, 12])
+async def test_a_long_list_of_scopes_keeps_the_one_that_counts(world: World, others: int) -> None:
+    names = [f"scope_{letter}:read" for letter in "abcdefghijkl"[:others]]
+    world.anthropic.said["scope"] = " ".join([*names, "org:admin"])
+    result = await world.connector.check(SIGN_IN)
+    cut = {9: "", 10: " and 1 more", 12: " and 3 more"}[others]
+    assert result.status == "ready"
+    assert result.details["scope"] == " ".join(["org:admin", *names[:9]]) + cut
+
+    world.anthropic.said["scope"] = " ".join(names)
+    with pytest.raises(UpstreamError) as raised:
+        await world.read()
+    cut = " and 2 more" if others == 12 else ""
+    assert f"The rule gives the scope {' '.join(names[:10])}{cut}. " in str(raised.value)
+
+
+@pytest.mark.parametrize("scope", ["private:key", "a_private:key_too"])
+@pytest.mark.parametrize("ready", [False, True])
+async def test_a_token_that_looks_like_a_scope_is_never_shown(
+    world: World, monkeypatch: pytest.MonkeyPatch, scope: str, ready: bool
+) -> None:
+    connection = await world.connect()
+    # The one the reports take.
+    monkeypatch.setattr("test_anthropic_billing.TOKEN", "private:key")
+    world.anthropic.said |= {
+        "access_token": "private:key",
+        "scope": f"{scope} foo:read {'org:admin' if ready else 'foo:read-only'}",
+    }
+    result = await world.billing.check(ACTOR, connection.id)
+    assert result.status == ("ready" if ready else "failed")
+    assert "foo:read" in f"{result.message} {result.details}"
+    # What the check says is stored too, in the connection and in the audit record.
+    stored = [
+        await world.billing.get(ACTOR, connection.id), *world.repository.audit_events.values()
+    ]
+    assert "pricing.billingConnectionChecked" in str(stored)
+    assert "private:key" not in f"{result!r} {stored!r}"
 
 
 @pytest.mark.parametrize("scheduled", [False, True])
@@ -900,6 +960,28 @@ async def test_a_save_is_given_up_before_its_lease_runs_out(
             await both_sides.connect()
         with pytest.raises(UpstreamError, match="couldn't tell whether this was saved"):
             await both_sides.keys.service.register(ACTOR, _create(_federation(ruleId=RULE)))
+
+
+@pytest.mark.parametrize("change", [{"name": "Renamed"}, {"schedule": {"enabled": True}}])
+async def test_a_save_that_leaves_the_rule_alone_is_given_up_too(
+    world: World, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    connection = await world.connect()
+    # Someone else is saving a rule, and this doesn't wait for them.
+    held = ("someone-else", utc_now() + timedelta(minutes=1))
+    world.gateways.scope_leases[(ACTOR.tenant_id, RULE_SCOPE)] = held
+
+    async def never(*_: Any, **__: Any) -> None:
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(anthropic_rules, "LEASED_WRITE_SECONDS", 0.05)
+    monkeypatch.setattr(world.repository, "save_billing_connection", never)
+    async with asyncio.timeout(5):
+        with pytest.raises(UpstreamError, match="couldn't tell whether this was saved"):
+            await world.billing.update(
+                ACTOR, connection.id, AnthropicBillingConnectionUpdate.model_validate(change)
+            )
+    assert world.gateways.scope_leases == {(ACTOR.tenant_id, RULE_SCOPE): held}
 
 
 # -- who may do it --------------------------------------------------------------------------------
