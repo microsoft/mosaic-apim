@@ -1575,6 +1575,15 @@ SHOTS: list[Shot] = [
         height=1240,
     ),
     Shot(
+        "console-model-classes",
+        "console",
+        "/models?tab=classes",
+        "light",
+        "models have no class",
+        actions=(wait_for_text("Suggested:"),),
+        height=1240,
+    ),
+    Shot(
         "console-new-models",
         "console",
         "/models?tab=newModels",

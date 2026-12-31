@@ -8,6 +8,7 @@ import type { CapabilityCheck } from './admin-types'
 import { isGatewayPolicyCapabilities } from './policy-capabilities'
 import type { OrganizationScheme } from './appearance'
 import type { AwsRoleSetup, BedrockKey, RenewedBedrockKey } from './bedrock-keys'
+import type { ModelClassSettings, ModelClassSettingsUpdate } from './model-classes'
 import type {
   AccessRequest,
   AccessRequestApproval,
@@ -359,6 +360,9 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   getAttributionPolicy(): Promise<AttributionPolicy>
   updateAttributionPolicy(payload: AttributionPolicyUpdate): Promise<AttributionPolicy>
   checkAttribution(payload: { principalId: string; resource: EntitlementResource }): Promise<AttributionCheckResult>
+  getModelClasses(): Promise<ModelClassSettings>
+  /** Replaces every class and every model's class. */
+  updateModelClasses(payload: ModelClassSettingsUpdate): Promise<ModelClassSettings>
   getTags(): Promise<TagSettings>
   updateTags(payload: TagSettingsUpdate): Promise<TagSettings>
   /** What a claim's text would be recorded as. Nothing is stored. */
@@ -1099,6 +1103,8 @@ export function useMosaicApi(): MosaicApi {
         request<AttributionPolicy>('/api/v1/cost-center-attribution', { method: 'PUT', body: payload }),
       checkAttribution: (payload) =>
         request<AttributionCheckResult>('/api/v1/cost-center-attribution/check', { method: 'POST', body: payload }),
+      getModelClasses: () => request<ModelClassSettings>('/api/v1/model-classes'),
+      updateModelClasses: (payload) => request<ModelClassSettings>('/api/v1/model-classes', { method: 'PUT', body: payload }),
       getTags: () => request<TagSettings>('/api/v1/tags'),
       updateTags: (payload) => request<TagSettings>('/api/v1/tags', { method: 'PUT', body: payload }),
       previewTag: (payload) => request<TagPreview>('/api/v1/tags/preview', { method: 'POST', body: payload }),

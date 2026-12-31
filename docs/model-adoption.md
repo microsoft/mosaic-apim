@@ -8,10 +8,11 @@ what a cost center wants done with a new model of a class, such as "add new smal
 > [!IMPORTANT]
 > **Nothing acts on classes or rules yet.** You can save them, and preview what your rules would do. No model is
 > added to a cost center, and nobody's access, no limit and no gateway changes, even when a cost center's rules are
-> on. There's no page for any of this yet, only the API.
+> on. Classes have a page. Rules don't yet, only the API.
 > [ADR 0058](adr/0058-model-classes-and-adoption-policies.md) says what's planned.
 
 - [How classes work](#how-classes-work)
+- [Give models a class](#give-models-a-class)
 - [Decide what rules may do](#decide-what-rules-may-do)
 - [Write a cost center's rules](#write-a-cost-centers-rules)
 - [Preview them](#preview-them)
@@ -30,6 +31,25 @@ what a cost center wants done with a new model of a class, such as "add new smal
 - Unpublishing a model keeps its class. Removing the model from MOSAIC doesn't: if you publish it again, give it a
   class again. The exception is a model you take out of a pool and put back under the same name. It can get its old
   class back, so check it.
+
+## Give models a class
+
+In the console, open **Models**, then **Classes**. Every model is in one list, with those that have no class first.
+It includes models you published, model APIs you imported, and the models in your pools.
+
+1. Choose a class for each model. Where MOSAIC has a suggestion it says why, and **Use it** takes it. **Use all
+   suggestions** takes every one at once.
+2. Choose **Save classes**. Nothing is saved before that, and **Discard** puts everything back.
+
+A suggestion is only that: no model gets a class until you save it. MOSAIC suggests the class the same model has
+somewhere else, or one its name plainly says, such as Small for a "mini". If the same model has different classes in
+different places, it suggests nothing.
+
+To rename, add or remove classes, or say what one means, choose **Edit** beside the list of classes. That saves on
+its own, and leaves the choices you haven't saved as they are.
+
+If someone else saves first, or a model is removed and published again while you're choosing, nothing is saved. The
+page loads the latest, keeps your other choices, and tells you what to check.
 
 ## Decide what rules may do
 

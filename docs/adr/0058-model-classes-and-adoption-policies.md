@@ -162,7 +162,7 @@ weren't approved one by one.
 | Slice | | Built |
 | --- | --- | --- |
 | 1 | Model classes, API only | **Yes** |
-| 2 | Model classes in the console | No |
+| 2 | Model classes in the console: one list of every model, saved once | **Yes** |
 | 3 | Rules and bounds, with a preview, API only. The switches can't be turned on | **Yes** |
 | 4 | New models are noticed and held, and administrators approve | No |
 | 5 | Rules and held models in the console | No |
