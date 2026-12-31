@@ -166,14 +166,19 @@ class World:
             ACTOR, connection_id, BillingRunTriggerRequest(source_month=month)
         )
 
-    async def read(self, sign_in: AnthropicBillingSignIn = SIGN_IN, scheduled: bool = False) -> Any:
+    async def read(
+        self,
+        sign_in: AnthropicBillingSignIn = SIGN_IN,
+        month: str = MONTH,
+        scheduled: bool = False,
+    ) -> Any:
         """A fetch straight from the connector, whose rule nobody else took."""
 
         async def still_ours() -> None:
             return None
 
         return await self.connector.fetch(
-            sign_in, month=MONTH, scheduled=scheduled, before_signing_in_again=still_ours
+            sign_in, month=month, scheduled=scheduled, before_signing_in_again=still_ours
         )
 
     async def runs(self) -> list[Any]:
@@ -313,11 +318,53 @@ async def test_an_unknown_lifetime_is_said_and_not_guessed(world: World, lasts: 
     assert result.message.endswith("Anthropic didn't say how long the token lasts.")
 
 
-async def test_a_rule_without_the_admin_scope_is_refused_before_the_reports(world: World) -> None:
-    world.anthropic.said["scope"] = "workspace:inference"
-    with pytest.raises(UpstreamError, match="needs the org:admin scope"):
+@pytest.mark.parametrize(
+    ("scope", "shown"),
+    [
+        ("workspace:inference", "gives the scope workspace:inference."),
+        # Not all of it is fit to show, and none of it is the one that's needed.
+        ("workspace:inference foo:read-only", "gives the scope workspace:inference."),
+        (f"org:admins {TOKEN}", "gives the scope org:admins."),
+        (TOKEN, "doesn't give MOSAIC the scope it needs."),
+    ],
+)
+async def test_a_rule_without_the_admin_scope_is_refused_before_the_reports(
+    world: World, scope: str, shown: str
+) -> None:
+    world.anthropic.said["scope"] = scope
+    with pytest.raises(UpstreamError, match="needs the org:admin scope") as raised:
         await world.read()
+    assert shown in str(raised.value)
+    assert TOKEN not in f"{raised.value}{raised.value.details}"
     assert world.anthropic.asked == []
+
+
+async def test_only_scopes_fit_to_show_are_shown(world: World) -> None:
+    connection = await world.connect()
+    world.anthropic.said["scope"] = f"foo:read-only org:admin {TOKEN}"
+    result = await world.billing.check(ACTOR, connection.id)
+    assert (result.status, result.details["scope"], result.warnings) == ("ready", "org:admin", [])
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+async def test_a_month_before_the_reports_start_costs_no_sign_in(
+    world: World, scheduled: bool
+) -> None:
+    with pytest.raises(ValidationError, match="reports start in January 2026"):
+        await world.read(month="2025-12", scheduled=scheduled)
+    assert (world.entra.asked, world.anthropic.sign_ins) == ([], [])
+
+
+@pytest.mark.parametrize("time_zone", ["Asia/Tokyo", "America/New_York"])
+async def test_a_person_gets_the_month_that_is_complete_in_utc(
+    world: World, time_zone: str
+) -> None:
+    connection = await world.connect(schedule={"enabled": False, "timeZone": time_zone})
+    # Already January in Tokyo, and still December where Anthropic counts.
+    world.now = datetime(2026, 12, 31, 15, 0, tzinfo=UTC)
+    assert (await world.fetch(connection.id)).source_month == MONTH == "2026-11"
+    with pytest.raises(ValidationError, match="2026-12 is not yet complete"):
+        await world.fetch(connection.id, "2026-12")
 
 
 @pytest.mark.parametrize(
@@ -386,6 +433,23 @@ async def test_the_rule_is_looked_at_again_before_a_second_sign_in(
         with pytest.raises(ValidationError, match="sign in with this rule") as refused:
             await world.fetch(connection.id)
         assert refused.value.details["reason"] == "ruleInUse"
+    assert len(world.anthropic.sign_ins) == 1
+
+
+async def test_the_time_entra_takes_is_not_the_tokens(
+    world: World, time: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    give = world.entra.get_token
+
+    async def slowly(*scopes: str, **options: Any) -> AccessToken:
+        time[0] += 600
+        return await give(*scopes, **options)
+
+    monkeypatch.setattr(world.entra, "get_token", slowly)
+    world.anthropic.first = [_refusal(401)]
+    # The token is seconds old, so another one would be refused as well.
+    with pytest.raises(UpstreamError, match="It refused the token it had just given MOSAIC"):
+        await world.read()
     assert len(world.anthropic.sign_ins) == 1
 
 
@@ -698,6 +762,28 @@ async def test_a_connection_refuses_a_rule_that_gateways_use(world: World) -> No
     assert "sign in with this rule" in str(
         (await world.billing.get(ACTOR, connection.id)).schedule.last_error
     )
+    assert (world.entra.asked, world.anthropic.sign_ins) == ([], [])
+
+
+async def test_a_schedule_that_can_only_fail_can_be_turned_off(world: World) -> None:
+    connection = await world.connect(schedule={"enabled": True})
+    # An API from before this guard let gateways have the rule.
+    await world.keys.service.register(ACTOR, _create(_federation(ruleId=RULE)))
+
+    async def change(**body: Any) -> AnthropicBillingConnectionView:
+        update = AnthropicBillingConnectionUpdate.model_validate(body)
+        return await world.billing.update(ACTOR, connection.id, update)
+
+    same = SIGN_IN.model_dump(by_alias=True)
+    assert not (await change(schedule={"enabled": False})).schedule.enabled
+    # A page sends every field back.
+    assert (await change(name="Old", signIn=same)).name == "Old"
+    # Any change to how it signs in is still looked at, and so is each sign-in.
+    with pytest.raises(ConflictError, match="sign in with this rule"):
+        await change(signIn={**same, "entraAudience": "api://another"})
+    assert (await world.billing.check(ACTOR, connection.id)).status == "failed"
+    with pytest.raises(ValidationError, match="sign in with this rule"):
+        await world.fetch(connection.id)
     assert (world.entra.asked, world.anthropic.sign_ins) == ([], [])
 
 
