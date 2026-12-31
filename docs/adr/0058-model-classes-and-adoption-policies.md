@@ -88,8 +88,8 @@ through whatever the cost centers' say, and the stricter of the two is always th
 
 ### Add, hold or block
 
-One function decides, from facts read at that moment. The preview uses it now. The worker, an approval and the check
-before a write will use the same one.
+One function decides, from facts read at that moment. The preview, the worker, and the check of a held model use it
+now. An approval will use the same one.
 
 | Outcome | When |
 | --- | --- |
@@ -110,12 +110,50 @@ saved by hand as one list, and one that names something gone refuses the list. T
 creation time together, as [a class is](#a-class-is-one-label-on-one-model). A model replaced between the two reads
 has no class.
 
+### What counts as new
+
+**A model is new if its record was made after noticing new models was last turned on.** Two stored times decide it, so
+nothing is written about older models. A model record keeps its creation time: publishing again after an unpublish,
+importing again and linking don't change it. Removing the model and publishing it again makes a new record, so it's new
+again, as it is for its class.
+
+- **Turning it off and on again starts again.** A model published in between isn't new, and no rule ever looks at it.
+- **The two times come from the clocks of API instances.** If those differ by a second, a model published within a
+  second of turning it on can be taken for the wrong side. Then someone adds it by hand, or dismisses it.
+- **A new model waits 30 days for a class.** One that got none in that time is never looked at, even if it gets one
+  later. A class given in time counts even if the worker comes by later.
+- **Each new model is looked at once**, against the rules that are on at that moment. A rule saved later doesn't reach
+  back to it.
+
+### Noticing and holding
+
+A worker looks at the oldest new models first, five in a run. For each it makes one *model availability event*, and one
+*adoption* for each cost center whose rules match. An adoption keeps the rule, the limits, the prices and every check as
+they were, and says who wrote the rule.
+
+- **It only makes records, and never replaces one.** Their IDs come from the model and the cost center. So a second
+  worker, or a run after one that stopped halfway, finds what's there and makes only what's missing. The event is saved
+  last, and says that the model is done.
+- **It writes no cost center, rule, bound, class, grant or gateway.** So it needs no turn at the lease that saves of
+  rules share, and never makes one wait. A held model is a proposal. If a rule or bound changes while it's being made,
+  the check before approval finds that.
+- **One model that fails doesn't stop the others.** The run goes on, and then reports that it failed.
+- **Administrators get one notice for each model**, however many cost centers hold it.
+- **Someone can check a held model again, or dismiss it.** A check uses the rule and limits as they were, with today's
+  prices, bounds and class. If the model or the cost center is gone, or someone has set the model there by hand, the
+  adoption is closed as superseded. Neither changes a cost center.
+- **A run with nothing to do reads little:** the settings, the list of model records, and once a model was published
+  since, the list of events. With the switch off it reads only the settings.
+
+**Nothing starts the worker yet**, because nobody can approve what it would hold.
+
 ### Records
 
 Settings are one record for the tenant, and rules are one for each cost center. Each has a type of its own and is
 saved over the version that was read. **They already hold what later slices need**: who saved the rules and whether
 as an administrator or a contact, all three switches, and when noticing new models was turned on. An earlier version
-refuses a stored record with a field it doesn't know, so adding one later would make going back harder.
+refuses a stored record with a field it doesn't know, so adding one later would make going back harder. Events and
+adoptions are two more types, and they have every field and state the later slices need for the same reason.
 
 **Rules are saved and removed by version, not by revision.** The revision counts saves, for the audit trail and for
 what later slices record. It starts again when a cost center's rules are removed and written anew, so it can't say
@@ -176,7 +214,8 @@ weren't approved one by one.
 | 1 | Model classes, API only | **Yes** |
 | 2 | Model classes in the console: one list of every model, saved once | **Yes** |
 | 3 | Rules and bounds, with a preview, API only. The switches can't be turned on | **Yes** |
-| 4 | New models are noticed and held, and administrators approve | No |
+| 4a | New models are noticed and held, and can be listed, checked again and dismissed. Nothing starts it | **Yes** |
+| 4b | Administrators approve, and noticing new models can be turned on | No |
 | 5 | Rules and held models in the console | No |
 | 6 | Adding without asking | No |
 | 7 | Contacts write rules and approve, API only | No |

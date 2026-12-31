@@ -1,0 +1,389 @@
+"""Looks once at each new model, and holds what cost centers' rules would add. See ADR 0058.
+
+It writes model availability events and adoptions, with their audit entries and one notice. It never
+writes a cost center, a grant, a rule, a bound, a class, a publication, a model or a gateway.
+
+Everything it writes is created, never replaced, under IDs that come from the model and the cost
+center. So it needs no lease of its own: a second run, or a second worker, finds what's there and
+makes only what's missing. A held add is a proposal, checked again before anything comes of it.
+"""
+
+import asyncio
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+import structlog
+
+from mosaic_api.budgets import budget_id
+from mosaic_api.cost_centers import CostCenter, CostCenterBook
+from mosaic_api.domain import utc_now
+from mosaic_api.errors import ConflictError
+from mosaic_api.model_adoption import (
+    ADOPTION_INTEGRATION,
+    Adoption,
+    AdoptionPolicy,
+    AdoptionSettings,
+    AdoptionStatus,
+    AvailabilityEvent,
+    adoption_id,
+    availability_event_id,
+)
+from mosaic_api.notifications import (
+    NotificationAudience,
+    NotificationEvent,
+    NotificationEventType,
+    NotificationSubject,
+    NotificationTemplateData,
+)
+from mosaic_api.repositories import BudgetRepository, CostCenterRepository
+from mosaic_api.repositories.model_adoption import ModelAdoptionRepository
+from mosaic_api.services.adoption_rules import (
+    ModelFacts,
+    Proposal,
+    propose,
+    with_decision,
+    with_history,
+)
+from mosaic_api.services.cost_centers import load_book
+from mosaic_api.services.directory import Actor
+from mosaic_api.services.entitlements import EntitlementService, GovernedRecords
+from mosaic_api.services.model_adoption import (
+    ModelAdoptionService,
+    PublishedModel,
+    adoption_audit,
+)
+from mosaic_api.services.notification_events import build_notification_event
+
+logger = structlog.get_logger()
+
+ADOPTION_ACTOR = "system:model-adoption"
+# How long a new model may wait for a class. Rules never look at one that got none in that time.
+CLASS_WITHIN = timedelta(days=30)
+MODELS_A_RUN = 5
+# With the audit entry, well inside the 100 operations and 2 MB of one Cosmos DB transaction.
+ADDS_A_SAVE = 40
+
+
+class _MadeElsewhereError(Exception):
+    """Another worker created one of these records first, so nothing in this save was written."""
+
+
+@dataclass(frozen=True)
+class _Run:
+    """What one run reads once, for every model it looks at."""
+
+    settings: AdoptionSettings
+    records: GovernedRecords
+    policies: list[AdoptionPolicy]
+    book: CostCenterBook
+    budgets: frozenset[str]
+
+
+class AdoptionWorker:
+    def __init__(
+        self,
+        repository: ModelAdoptionRepository,
+        *,
+        adoption: ModelAdoptionService,
+        centers: CostCenterRepository,
+        budgets: BudgetRepository,
+        entitlements: EntitlementService,
+        tenant_id: str,
+        clock: Callable[[], datetime] = utc_now,
+    ) -> None:
+        self._repository = repository
+        self._adoption = adoption
+        self._centers = centers
+        self._budgets = budgets
+        self._entitlements = entitlements
+        self._tenant = tenant_id
+        self._actor = Actor(object_id=ADOPTION_ACTOR, tenant_id=tenant_id)
+        self._clock = clock
+
+    async def run(self) -> None:
+        """Look at the oldest new models. One that fails doesn't stop the others."""
+
+        settings = await self._adoption.current_settings(self._tenant)
+        if not settings.enabled or settings.started_at is None:
+            return
+        records = self._entitlements.governed_records(self._tenant)
+        ready = await self._ready(settings.started_at, records)
+        if not ready:
+            return
+        policies, book, budgets = await asyncio.gather(
+            self._repository.list_policies(self._tenant),
+            load_book(self._centers, self._tenant),
+            self._budgets.list_budgets(self._tenant),
+        )
+        run = _Run(
+            settings,
+            records,
+            [item for item in policies if item.enabled],
+            book,
+            frozenset(item.id for item in budgets),
+        )
+        done = failed = 0
+        for model in ready:
+            if done == MODELS_A_RUN:
+                break
+            try:
+                await self._look_at(model, run)
+                done += 1
+            except _MadeElsewhereError:
+                # The next run finds what's there and goes on from it.
+                logger.info("model_adoption_met_another_run", model_api_id=model.facts.resource.id)
+            except Exception as error:
+                failed += 1
+                logger.warning(
+                    "model_adoption_failed",
+                    model_api_id=model.facts.resource.id,
+                    error_type=type(error).__name__,
+                    exc_info=True,
+                )
+        if failed:
+            # The worker's state shows an administrator that a run failed.
+            raise RuntimeError(f"{failed} new models could not be checked against the rules")
+
+    async def _ready(
+        self, started_at: datetime, records: GovernedRecords
+    ) -> list[PublishedModel]:
+        """New models to look at now, the oldest first.
+
+        Each read happens only if the ones before it left something to look at.
+        """
+
+        new = {
+            availability_event_id(self._tenant, item.id, item.created_at): item.id
+            for item in (await records.model_apis()).values()
+            if item.publication_id is not None and item.created_at > started_at
+        }
+        if not new:
+            return []
+        for event in await self._repository.list_events(self._tenant):
+            new.pop(event.id, None)
+        if not new:
+            return []
+        left = set(new.values())
+        found = [
+            item
+            for item in await self._adoption.published_models(self._tenant, records)
+            if item.facts.resource.id in left and not item.facts.government
+        ]
+        if not found:
+            return []
+        now = self._clock()
+        return sorted(
+            (
+                item
+                for item in await self._adoption.classified(self._actor, found)
+                # One without a class waits for it, until its time is up.
+                if item.class_set_at is not None or now >= item.created_at + CLASS_WITHIN
+            ),
+            key=lambda item: (item.created_at, item.facts.resource.id),
+        )
+
+    def _event_id(self, model: PublishedModel) -> str:
+        return availability_event_id(self._tenant, model.facts.resource.id, model.created_at)
+
+    async def _look_at(self, model: PublishedModel, run: _Run) -> None:
+        if (
+            model.class_set_at is None
+            or model.class_set_at > model.created_at + CLASS_WITHIN
+        ):
+            event = self._event(model, run, "expired")
+            await self._create(
+                [event], "modelAdoption.expired", event.id, {"modelApiId": event.resource.id}
+            )
+            return
+        [facts] = await self._adoption.priced(self._tenant, [model])
+        event_id = self._event_id(model)
+        # A run that stopped halfway left these.
+        adds = await self._repository.adoptions_of(self._tenant, event_id)
+        made = {item.cost_center_id for item in adds}
+        unsaved: list[Adoption] = []
+        for policy in run.policies:
+            center = run.book.get(policy.cost_center_id)
+            if center is None or center.id in made:
+                continue
+            add = await self._proposed(event_id, model, facts, policy, center, run)
+            if add is None:
+                continue
+            adds.append(add)
+            unsaved.append(add)
+            if len(unsaved) == ADDS_A_SAVE:
+                await self._save_adds(event_id, unsaved)
+                unsaved = []
+        if unsaved:
+            await self._save_adds(event_id, unsaved)
+        blocked = sum(item.status == AdoptionStatus.BLOCKED for item in adds)
+        event = self._event(
+            model, run, "evaluated", class_key=facts.class_key,
+            held=len(adds) - blocked, blocked=blocked,
+        )
+        await self._create(
+            [event],
+            "modelAdoption.evaluated",
+            event.id,
+            {
+                "modelApiId": event.resource.id,
+                "classKey": event.class_key,
+                "held": event.held,
+                "blocked": event.blocked,
+                "boundsRevision": event.bounds_revision,
+            },
+            [_notice(event)] if adds else [],
+        )
+
+    async def _create(
+        self,
+        records: Sequence[AvailabilityEvent | Adoption],
+        action: str,
+        event_id: str,
+        details: Mapping[str, Any],
+        notifications: Sequence[NotificationEvent] = (),
+    ) -> None:
+        audit = adoption_audit(self._actor, action, event_id, details)
+        try:
+            await self._repository.record(records, audit, notifications)
+        except ConflictError as exc:
+            raise _MadeElsewhereError from exc
+
+    async def _proposed(
+        self,
+        event_id: str,
+        model: PublishedModel,
+        facts: ModelFacts,
+        policy: AdoptionPolicy,
+        center: CostCenter,
+        run: _Run,
+    ) -> Adoption | None:
+        """What this cost center's rules come to, or None when they come to nothing."""
+
+        proposal = propose(policy.rules, center, facts)
+        if not isinstance(proposal, Proposal):
+            return None
+        refused = [
+            *await self._adoption.stale_limits(center, run.records),
+            *await self._adoption.refused(
+                self._actor, center, facts.resource, proposal, run.records
+            ),
+        ]
+        decision = self._adoption.decide(
+            run.settings,
+            center,
+            facts,
+            proposal,
+            refused,
+            has_budget=budget_id(self._tenant, center.id) in run.budgets,
+        )
+        now = self._clock()
+        add = with_decision(
+            Adoption(
+                id=adoption_id(event_id, center.id),
+                tenant_id=self._tenant,
+                created_at=now,
+                updated_at=now,
+                cost_center_id=center.id,
+                cost_center_name=center.name,
+                resource=facts.resource,
+                model_created_at=model.created_at,
+                model_name=facts.name,
+                class_key=facts.class_key or "",
+                event_id=event_id,
+                policy_id=policy.id,
+                policy_revision=policy.revision,
+                rule=proposal.rule,
+                saved_by=policy.saved_by,
+                saved_as=policy.saved_as,
+                bounds_revision=run.settings.revision,
+                access=proposal.access,
+                person=proposal.person,
+                pool=proposal.pool,
+                digest="",
+                status=AdoptionStatus.HELD,
+            ),
+            facts,
+            decision,
+            run.settings.revision,
+        )
+        return with_history(add, now, ADOPTION_ACTOR, str(add.status))
+
+    async def _save_adds(self, event_id: str, adds: Sequence[Adoption]) -> None:
+        await self._create(
+            adds,
+            "modelAdoption.proposed",
+            event_id,
+            {
+                "modelApiId": adds[0].resource.id,
+                "classKey": adds[0].class_key,
+                **{
+                    str(status): [item.cost_center_id for item in adds if item.status == status]
+                    for status in (AdoptionStatus.HELD, AdoptionStatus.BLOCKED)
+                },
+            },
+        )
+
+    def _event(
+        self,
+        model: PublishedModel,
+        run: _Run,
+        state: str,
+        *,
+        class_key: str | None = None,
+        held: int = 0,
+        blocked: int = 0,
+    ) -> AvailabilityEvent:
+        now = self._clock()
+        return AvailabilityEvent.model_validate(
+            {
+                "id": self._event_id(model),
+                "tenant_id": self._tenant,
+                "created_at": now,
+                "updated_at": now,
+                "resource": model.facts.resource,
+                "model_created_at": model.created_at,
+                "model_name": model.facts.name,
+                "publication_id": model.publication.id,
+                "provider": model.facts.provider,
+                "state": state,
+                "class_key": class_key,
+                "class_set_at": model.class_set_at if class_key else None,
+                "bounds_revision": run.settings.revision,
+                "evaluated_at": now,
+                "held": held,
+                "blocked": blocked,
+            }
+        )
+
+
+def _count(number: int) -> str:
+    return f"{number:,} cost center{'' if number == 1 else 's'}"
+
+
+def _notice(event: AvailabilityEvent) -> NotificationEvent:
+    """One for the model, however many cost centers' rules matched it."""
+
+    parts = []
+    if event.held:
+        parts.append(f"It waits for approval in {_count(event.held)}.")
+    if event.blocked:
+        parts.append(f"In {_count(event.blocked)}, something has to be fixed first.")
+    name = event.model_name[:200]
+    return build_notification_event(
+        tenant_id=event.tenant_id,
+        event_type=NotificationEventType.REQUEST_PENDING_REVIEW,
+        source_id=event.id,
+        source_revision=event.state,
+        occurred_at=event.evaluated_at,
+        origin="modelAdoption",
+        subject=NotificationSubject(
+            resource=event.resource, integration=ADOPTION_INTEGRATION
+        ),
+        audience=NotificationAudience(include_administrators=True),
+        data=NotificationTemplateData(
+            resource_name=name,
+            summary=" ".join([f"Cost centers' rules cover a new model, {name}.", *parts]),
+        ),
+    )

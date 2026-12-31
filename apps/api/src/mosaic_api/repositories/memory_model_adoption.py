@@ -1,25 +1,33 @@
-"""Adoption settings and policies for local and test runs. Every read returns a copy."""
+"""Adoption records for local and test runs. Every read returns a copy."""
 
+from collections.abc import Collection, Sequence
 from uuid import uuid4
 
 from mosaic_api.domain import AuditEvent
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_adoption import (
+    Adoption,
     AdoptionPolicy,
     AdoptionRecord,
     AdoptionSettings,
+    AdoptionStatus,
+    AvailabilityEvent,
     adoption_policy_id,
     adoption_settings_id,
 )
+from mosaic_api.notifications import NotificationEvent
 from mosaic_api.repositories.base import LeaseFence
 from mosaic_api.repositories.memory_gateway import require_fence
-from mosaic_api.repositories.model_adoption import CHANGED
+from mosaic_api.repositories.model_adoption import CHANGED, MAX_LISTED_ADOPTIONS
 
 
 class InMemoryModelAdoptionRepository:
-    def __init__(self) -> None:
+    def __init__(
+        self, *, notification_events: dict[tuple[str, str], NotificationEvent] | None = None
+    ) -> None:
         self.records: dict[tuple[str, str], AdoptionRecord] = {}
         self.audit_events: dict[str, AuditEvent] = {}
+        self.notification_events = notification_events if notification_events is not None else {}
 
     async def ready(self) -> bool:
         return True
@@ -64,3 +72,56 @@ class InMemoryModelAdoptionRepository:
         require_fence(fence)
         self.records.pop((policy.tenant_id, policy.id), None)
         self.audit_events[audit.id] = audit
+
+    async def list_events(self, tenant_id: str) -> list[AvailabilityEvent]:
+        return [
+            item.model_copy(deep=True)
+            for (tenant, _), item in sorted(self.records.items())
+            if tenant == tenant_id and isinstance(item, AvailabilityEvent)
+        ]
+
+    def _adoptions(self, tenant_id: str) -> list[Adoption]:
+        found = [
+            item.model_copy(deep=True)
+            for (tenant, _), item in self.records.items()
+            if tenant == tenant_id and isinstance(item, Adoption)
+        ]
+        return sorted(found, key=lambda item: (item.created_at, item.id), reverse=True)
+
+    async def get_adoption(self, tenant_id: str, adoption_id: str) -> Adoption | None:
+        found = self.records.get((tenant_id, adoption_id))
+        return found.model_copy(deep=True) if isinstance(found, Adoption) else None
+
+    async def list_adoptions(
+        self,
+        tenant_id: str,
+        *,
+        statuses: Collection[AdoptionStatus],
+        cost_center_id: str | None = None,
+    ) -> list[Adoption]:
+        return [
+            item
+            for item in self._adoptions(tenant_id)
+            if item.status in statuses and cost_center_id in {None, item.cost_center_id}
+        ][:MAX_LISTED_ADOPTIONS]
+
+    async def adoptions_of(self, tenant_id: str, event_id: str) -> list[Adoption]:
+        return [item for item in self._adoptions(tenant_id) if item.event_id == event_id]
+
+    async def record(
+        self,
+        records: Sequence[AvailabilityEvent | Adoption],
+        audit: AuditEvent,
+        notifications: Sequence[NotificationEvent] = (),
+    ) -> None:
+        for record in records:
+            self._require_read(record)
+        if any((item.tenant_id, item.id) in self.notification_events for item in notifications):
+            raise ConflictError(CHANGED)
+        for record in records:
+            self.records[(record.tenant_id, record.id)] = record.model_copy(
+                update={"etag": uuid4().hex}, deep=True
+            )
+        self.audit_events[audit.id] = audit
+        for item in notifications:
+            self.notification_events[(item.tenant_id, item.id)] = item.model_copy(deep=True)

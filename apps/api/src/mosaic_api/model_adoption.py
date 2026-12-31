@@ -4,15 +4,20 @@ An *adoption policy* is one cost center's list of rules, in order: for a new mod
 add it with these limits, or hold it for approval. *Bounds* are what any rule may do. A cost
 center's own bounds can only tighten the tenant's.
 
-**Nothing acts on these yet.** They can be saved and previewed. The switches that would start them
-can't be turned on until the part that notices new models is built, so that turning them on is
-always when "new" begins.
+A *model availability event* says that one new model was looked at. An *adoption* is what a cost
+center's rules came to for it: an add that waits for a person, or one that something blocks.
+
+**Nothing acts on these yet.** Rules can be saved and previewed. The switches that would start them
+can't be turned on until a held add can be approved, so that turning them on is always when "new"
+begins.
 
 The records are complete for the parts still to come, because an earlier version refuses a stored
-record with a field it doesn't know. ``contacts_may_write``, ``started_at`` and ``saved_as`` are
-there for that reason.
+record with a field or a value it doesn't know. ``contacts_may_write``, ``started_at``,
+``saved_as``, ``automatic`` and ``access_synced`` are there for that reason.
 """
 
+import hashlib
+import json
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
@@ -308,4 +313,126 @@ class AdoptionPreview(MosaicModel):
     next_skip: int | None = None
 
 
-AdoptionRecord = AdoptionSettings | AdoptionPolicy
+# -- new models, and what the rules came to for them ----------------------------------------------
+
+
+class AvailabilityEvent(Entity):
+    """One new model was looked at, once, in ``desired-state``. No model has a second one."""
+
+    entity_type: Literal["modelAvailabilityEvent"] = "modelAvailabilityEvent"
+    resource: EntitlementResource
+    # The model record's own ``createdAt``. A model that's removed and published again is new.
+    model_created_at: datetime
+    model_name: str
+    publication_id: str
+    provider: ModelProvider | None = None
+    # ``expired``: nobody gave it a class in time, so no rule ever looks at it.
+    state: Literal["evaluated", "expired"]
+    class_key: str | None = None
+    class_set_at: datetime | None = None
+    bounds_revision: int = Field(ge=0)
+    evaluated_at: datetime
+    # How many cost centers' rules came to each.
+    held: int = Field(default=0, ge=0)
+    blocked: int = Field(default=0, ge=0)
+    added: int = Field(default=0, ge=0)
+
+
+class AdoptionStatus(StrEnum):
+    # It waits for a person.
+    HELD = "held"
+    # A person can't approve it until the cause is fixed and it's checked again.
+    BLOCKED = "blocked"
+    ADDED = "added"
+    DISMISSED = "dismissed"
+    # The model or the cost center is gone, or someone has set the model there by hand.
+    SUPERSEDED = "superseded"
+
+
+# What a notice about an add names as its source.
+ADOPTION_INTEGRATION = "modelAdoption"
+OPEN_ADOPTIONS = (AdoptionStatus.HELD, AdoptionStatus.BLOCKED)
+MAX_ADOPTION_HISTORY = 20
+
+
+class AdoptionHistoryEntry(MosaicModel):
+    at: datetime
+    actor: str
+    action: str
+    note: str | None = Field(default=None, max_length=500)
+
+
+class Adoption(Entity):
+    """What one cost center's rules came to for one new model, in ``desired-state``.
+
+    It's a proposal. Everything in it is worked out again before anything is added.
+    """
+
+    entity_type: Literal["modelAdoption"] = "modelAdoption"
+    cost_center_id: str
+    cost_center_name: str
+    resource: EntitlementResource
+    model_created_at: datetime
+    model_name: str
+    class_key: str
+    event_id: str
+    policy_id: str
+    policy_revision: int = Field(ge=1)
+    # The rule as it was, and who wrote it.
+    rule: AdoptionRule
+    saved_by: str
+    saved_as: Literal["administrator", "contact"]
+    bounds_revision: int = Field(ge=0)
+    # What would be added.
+    access: AdoptedAccess | None = None
+    person: PersonLimits | None = None
+    pool: PooledQuota | None = None
+    # US dollars per million tokens, as the price list had it.
+    input_price: float | None = None
+    output_price: float | None = None
+    checks: list[AdoptionCheck] = Field(default_factory=list)
+    digest: str
+    status: AdoptionStatus
+    # Added without asking.
+    automatic: bool = False
+    # Whether the group's grant for Automatic access has been made. None when it needs none.
+    access_synced: bool | None = None
+    decided_by: str | None = None
+    decided_as: Literal["administrator", "contact", "system"] | None = None
+    decided_at: datetime | None = None
+    history: list[AdoptionHistoryEntry] = Field(default_factory=list)
+
+
+def availability_event_id(tenant_id: str, model_id: str, created_at: datetime) -> str:
+    return deterministic_id("modelAvailabilityEvent", tenant_id, model_id, created_at.isoformat())
+
+
+def adoption_id(event_id: str, cost_center_id: str) -> str:
+    """One for each new model in each cost center. The event's ID names the exact model."""
+
+    return deterministic_id("modelAdoption", event_id, cost_center_id)
+
+
+def adoption_digest(adoption: Adoption) -> str:
+    """Everything a person approves. If any of it changes, they have to look again."""
+
+    seen = adoption.model_dump(
+        mode="json",
+        include={
+            *("cost_center_id", "resource", "model_created_at", "class_key", "rule"),
+            *("access", "person", "pool", "input_price", "output_price", "checks"),
+        },
+    )
+    return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()
+
+
+class AdoptionDismissal(MosaicModel):
+    note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("note")
+    @classmethod
+    def printable(cls, value: str | None) -> str | None:
+        return readable(value) if value and value.strip() else None
+
+
+AdoptionRecord = AdoptionSettings | AdoptionPolicy | AvailabilityEvent | Adoption

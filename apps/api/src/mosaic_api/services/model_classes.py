@@ -42,14 +42,14 @@ ADOPTION_BUSY = "Someone is changing classes or rules for new models. Try again 
 
 def classes_by_model(
     assignments: Iterable[ModelClassAssignment],
-) -> dict[tuple[Place, datetime | None], str]:
+) -> dict[tuple[Place, datetime | None], ModelClassAssignment]:
     """Each class under the exact model it was given to: its place, and when its record was made.
 
     Anything that joins classes with models it read separately looks them up this way. By place
     alone, a model that was replaced between the two reads would get the old one's class.
     """
 
-    return {(item.place, item.model_created_at): item.class_key for item in assignments}
+    return {(item.place, item.model_created_at): item for item in assignments}
 
 
 class ModelClassService:
