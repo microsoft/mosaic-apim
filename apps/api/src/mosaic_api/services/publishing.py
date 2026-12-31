@@ -771,7 +771,7 @@ def _removal_reason(
 
 
 class _CatalogRecordChanged(ConflictError):
-    """A model's catalog record was removed or edited between reading it and linking it."""
+    """A model's catalog record was added, edited or removed between reading and linking it."""
 
 
 class PublishingService:
@@ -1309,10 +1309,11 @@ class PublishingService:
     async def _materialize_model_api(self, actor: Actor, publication: Publication) -> ModelApi:
         """Record the published API in the catalog, linked to its publication.
 
-        A record that's there is replaced only as it was read. Written over a removal, it would come
-        back with its old creation time, and with that the class it had (ADR 0058). So if it was
-        removed or edited since, this reads it once more and decides again: a removed one is made
-        new, and an edited one keeps the edit.
+        A model's class counts only for its record's creation time (ADR 0058). So a record that's
+        there is replaced only as it was read, and a new one is made only while there's none.
+        Written over a removal, a record would get its old class back. Written over an import, it
+        would lose the class given since. If the record changed, this reads it once more and
+        decides again.
         """
 
         if not self._owns(publication, PublishedResourceKind.API, publication.api_name):
@@ -1347,32 +1348,32 @@ class PublishingService:
         if publication.provider == ModelProvider.AWS_BEDROCK:
             changes["cost_telemetry"] = "aggregateOnly"
         event = self._audit(actor, "modelApi.publicationLinked", record_id, "modelApi")
-        if existing:
-            try:
+        try:
+            if existing:
                 return await self._repository.replace_model_api(
                     existing.model_copy(update=changes), event
                 )
-            except ConflictError as exc:
-                raise _CatalogRecordChanged(exc.message) from exc
-        return await self._repository.save_model_api(
-            ModelApi(
-                id=record_id,
-                tenant_id=actor.tenant_id,
-                gateway_id=publication.gateway_id,
-                api_name=publication.api_name,
-                ai_kind=(
-                    AiBackendKind.ANTHROPIC
-                    if serves_from_anthropic(publication)
-                    else AiBackendKind.AZURE_OPENAI
-                    if publication.provider == ModelProvider.AZURE_OPENAI
-                    else AiBackendKind.AZURE_AI_FOUNDRY
+            return await self._repository.create_model_api(
+                ModelApi(
+                    id=record_id,
+                    tenant_id=actor.tenant_id,
+                    gateway_id=publication.gateway_id,
+                    api_name=publication.api_name,
+                    ai_kind=(
+                        AiBackendKind.ANTHROPIC
+                        if serves_from_anthropic(publication)
+                        else AiBackendKind.AZURE_OPENAI
+                        if publication.provider == ModelProvider.AZURE_OPENAI
+                        else AiBackendKind.AZURE_AI_FOUNDRY
+                    ),
+                    ai_signals=["Published and owned by MOSAIC"],
+                    imported_by=actor.object_id,
+                    **changes,
                 ),
-                ai_signals=["Published and owned by MOSAIC"],
-                imported_by=actor.object_id,
-                **changes,
-            ),
-            event,
-        )
+                event,
+            )
+        except ConflictError as exc:
+            raise _CatalogRecordChanged(exc.message) from exc
 
     async def publishable_models(self, actor: Actor, gateway_id: str) -> list[PublishableModel]:
         gateway = await self._load_gateway(actor, gateway_id)

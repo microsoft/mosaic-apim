@@ -415,6 +415,16 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
         await self._mutate(model_api, None, audit_event, "upsert")
         return model_api
 
+    async def create_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        await self._mutate(
+            model_api,
+            None,
+            audit_event,
+            "create",
+            conflict_message="The model API changed; reload it and try again",
+        )
+        return model_api
+
     async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
         await self._mutate(
             model_api,

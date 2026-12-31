@@ -46,8 +46,8 @@ describes a call and decides nothing. A class will decide something.
 - **An import can't bring a removed model back.** Importing an API again keeps its record's creation time. If the
   record was removed after the import read it, the import is refused, because writing it back would restore its class.
 - **Neither can linking it to its publication.** An Apply does that last, when the gateway has already changed, so it
-  can't be refused. It reads the record once more instead. A removed one is made new and has no class, and an edited
-  one keeps the edit. If the record changes again, the Apply still succeeds, and the model can be linked by hand.
+  can't be refused. It reads the record once more instead. A removed one is made new and has no class, an edited one
+  keeps the edit, and one that an import just added keeps its creation time and its class. If the record changes again, the Apply still succeeds, and the model can be linked by hand.
 - **Pool models aren't covered.** A pool keeps no creation time for its models, so one that's taken out of a pool and
   put back under the same name gets its class back, unless classes were saved in between. Pools have to settle this
   before a rule can act on their models.

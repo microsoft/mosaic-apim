@@ -762,6 +762,31 @@ async def test_a_model_removed_while_it_is_linked_comes_back_as_a_new_one(
     assert publication.model_api_id == before.id
 
 
+async def test_a_model_imported_while_it_is_linked_keeps_its_creation_time(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Made new over the import, a class given to it in between would stop counting."""
+
+    imported = await _imported_not_linked(harness)
+    imported = imported.model_copy(update={"summary": "Their words"})
+    await harness.gateway_service.delete_model_api(ACTOR, imported.id)
+    read = harness.gateways.get_model_api
+
+    async def then_imported(tenant_id: str, model_api_id: str) -> ModelApi | None:
+        monkeypatch.setattr(harness.gateways, "get_model_api", read)
+        found = await read(tenant_id, model_api_id)
+        assert found is None
+        harness.gateways.model_apis[imported.id] = imported
+        return found
+
+    monkeypatch.setattr(harness.gateways, "get_model_api", then_imported)
+    linked = await harness.service.link_model_api(ACTOR, harness.publication_id)
+
+    assert harness.gateways.model_apis[imported.id].created_at == imported.created_at
+    assert linked.created_at == imported.created_at and linked.summary == "Their words"
+    assert linked.publication_id == harness.publication_id
+
+
 async def test_an_edit_made_while_a_model_is_linked_is_kept(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:

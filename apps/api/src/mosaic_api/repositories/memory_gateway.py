@@ -322,6 +322,11 @@ class InMemoryGatewayRepository:
         self.audit_events[audit_event.id] = audit_event
         return model_api
 
+    async def create_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        if model_api.id in self.model_apis:
+            raise ConflictError("The model API changed; reload it and try again")
+        return await self.save_model_api(model_api, audit_event)
+
     async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
         self._require_model_api_version(model_api)
         return await self.save_model_api(model_api, audit_event)
