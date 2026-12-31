@@ -19,9 +19,10 @@ from mosaic_api.domain import (
     ImportSelection,
     McpServerKind,
     McpTransportType,
+    ModelApi,
     ModelApiCatalogUpdate,
 )
-from mosaic_api.errors import NotFoundError, ValidationError
+from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.observed import AiBackendKind
 from mosaic_api.repositories import InMemoryGatewayRepository
 from mosaic_api.services import GatewayService
@@ -267,6 +268,31 @@ async def test_reimporting_updates_in_place_instead_of_duplicating(
 
     assert first[0].id == second[0].id
     assert len(await gateway_service.list_model_apis(ACTOR, gateway.id)) == 1
+
+
+async def test_a_model_deleted_while_it_is_imported_again_does_not_come_back() -> None:
+    """Written again, it would have its old creation time, and so the class it had (ADR 0058)."""
+
+    repository = InMemoryGatewayRepository()
+    service = build_gateway_service(FakeApim(), repository)
+    gateway = await _registered_and_synced(service)
+    request = ImportRequest(api_names=["chat-api"])
+    [first] = await service.import_model_apis(ACTOR, gateway.id, request)
+    read = repository.get_model_api
+
+    async def then_deleted(tenant_id: str, model_api_id: str) -> ModelApi | None:
+        found = await read(tenant_id, model_api_id)
+        repository.get_model_api = read  # type: ignore[method-assign]
+        await service.delete_model_api(ACTOR, first.id)
+        return found
+
+    repository.get_model_api = then_deleted  # type: ignore[method-assign]
+    with pytest.raises(ConflictError):
+        await service.import_model_apis(ACTOR, gateway.id, request)
+    assert await service.list_model_apis(ACTOR, gateway.id) == []
+    # Imported now, it's a new model.
+    [again] = await service.import_model_apis(ACTOR, gateway.id, request)
+    assert again.id == first.id and again.created_at > first.created_at
 
 
 async def test_reimporting_preserves_administrator_authored_catalog_metadata(

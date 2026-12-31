@@ -143,7 +143,9 @@ applied runtime enforcement, and measured reporting are deliberately different c
   Administrators add prices for custom clouds and other providers, or override one from a date, as
   audited versions that never rewrite the days before them. Supported Azure/AWS/GCP billing
   uploads or read-only connections derive USD contract-amortized candidates; administrators review
-  evidence and mappings before publication. Monthly refresh only prepares drafts. Analytics, the
+  evidence and mappings before publication. Anthropic's figures go through the same review, from an
+  uploaded export or a connection. That connection isn't read-only: its sign-in can also manage the
+  Anthropic organization. Monthly refresh only prepares drafts. Analytics, the
   Dashboard, budgets, and the portal use the applicable approved/manual/public rates, with this
   month's spend and a month-end forecast, provisioned
   throughput shared by each caller's share of its tokens, and a chargeback export. Usage MOSAIC

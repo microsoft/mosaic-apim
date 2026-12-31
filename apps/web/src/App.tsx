@@ -143,6 +143,7 @@ function AdminShell() {
     ...primaryNavigation, ...utilityNavigation,
     { label: 'Models · Published models', to: '/models?tab=published' },
     { label: 'Models · Imported model APIs', to: '/models?tab=imported' },
+    { label: 'Models · Classes', to: '/models?tab=classes' },
     { label: 'Models · New models', to: '/models?tab=newModels' },
     { label: 'Models · Model endpoints', to: '/models?tab=endpoints' },
     { label: 'Entitlements · Requests', to: '/entitlements?tab=requests' },

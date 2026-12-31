@@ -3,7 +3,6 @@
 Two records for one API would let two sets of grants, limits and usage describe the same calls.
 """
 
-import asyncio
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -19,7 +18,7 @@ from mosaic_api.errors import ConflictError
 from mosaic_api.governed_apis import GovernedAs
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.repositories import GatewayRepository
-from mosaic_api.services.model_access import LEASED_WRITE_SECONDS, keep_lease, scope_lease
+from mosaic_api.services.model_access import leased_write, scope_lease
 
 _KIND_LABELS: dict[GovernedAs, str] = {
     "api": "an API",
@@ -39,22 +38,10 @@ class ApiKindsLease:
 
     @asynccontextmanager
     async def write(self) -> AsyncIterator[None]:
-        """Make one write only while the lease is certainly held.
+        """Make one write only while the lease is certainly held. See :func:`leased_write`."""
 
-        The lease is renewed first, and the write gives up before the renewed lease can run out.
-        So a holder that stalled can't record a kind over what the next one decided.
-        """
-
-        await keep_lease(self.repository, self.tenant_id, self.scope, self.owner)
-        try:
-            async with asyncio.timeout(LEASED_WRITE_SECONDS):
-                yield
-        except TimeoutError as error:
-            raise ConflictError(
-                "This took too long, so MOSAIC stopped. Reload to see what was saved, then try "
-                "again.",
-                details={"scope": self.scope},
-            ) from error
+        async with leased_write(self.repository, self.tenant_id, self.scope, self.owner):
+            yield
 
 
 @asynccontextmanager

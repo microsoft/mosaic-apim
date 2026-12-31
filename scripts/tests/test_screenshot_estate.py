@@ -36,6 +36,12 @@ class ScreenshotEstateTests(unittest.TestCase):
             {person.object_id for person in COST_CENTER_MEMBERS["CI-204"]},
         )
 
+    def test_fictional_models_have_a_class_or_are_left_for_someone_to_choose(self) -> None:
+        response = self.client.get("/api/v1/model-classes")
+        response.raise_for_status()
+        given = [item["classKey"] for item in response.json()["assignments"]]
+        self.assertEqual(sorted(given), ["frontier", "small", "small", "standard"])
+
     def test_fictional_new_models_show_each_kind_of_outcome(self) -> None:
         response = self.client.get("/api/v1/model-onboarding/events")
         response.raise_for_status()

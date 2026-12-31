@@ -43,6 +43,8 @@ describes a call and decides nothing. A class will decide something.
   read it. If the model there now has another, the save is refused and nothing changes. The revision can't catch
   this, because replacing a model doesn't change the classes. The time is on the model and on each class that's
   read, so a refused caller only has to read again.
+- **An import can't bring a removed model back.** Importing an API again keeps its record's creation time. If the
+  record was removed after the import read it, the import is refused, because writing it back would restore its class.
 - **Pool models aren't covered.** A pool keeps no creation time for its models, so one that's taken out of a pool and
   put back under the same name gets its class back, unless classes were saved in between. Pools have to settle this
   before a rule can act on their models.
@@ -97,7 +99,8 @@ output, and that looks the same as one that's missing. So they're held. An admin
 output price of 0 has said it's known, and a rule can then add it.
 
 **The checks by hand get the cost center as it would be**, with all it has now. If a setting it already has no longer
-works, adding a model by hand is refused until that's fixed, and so is a rule.
+works, adding a model by hand is refused until that's fixed, and so is a rule. That goes for its limits too: they're
+saved by hand as one list, and one that names something gone refuses the list. The two share the check.
 
 **A class is matched to the exact model.** Classes and models are read apart, so they're joined by the model's ID and
 creation time together, as [a class is](#a-class-is-one-label-on-one-model). A model replaced between the two reads
@@ -115,12 +118,14 @@ what later slices record. It starts again when a cost center's rules are removed
 which rules a caller means. The version is the store's own and never comes back.
 
 **One save at a time checks what the others hold.** Bounds and rules name classes, and rules are checked against
-bounds. So every save of classes, bounds or rules holds one lease for the tenant, and stops before it writes if the
-lease ran out. Each record's version still guards that record. A save answers with what it wrote, not with a second
-read that could show someone else's.
+bounds. So every save of classes, bounds or rules, and every removal of rules, holds one lease for the tenant. It
+stops before it writes if the lease ran out, and a write gives up before the lease can. A save with nothing to write
+checks the lease too, before it says what's saved. Each record's version still guards that record. A save answers with
+what it wrote, not with a second read that could show someone else's.
 
 **One transaction takes 2 MB**, for the record and its audit entry. So the entry holds only the bounds that changed,
-and at most 200 cost centers can have bounds of their own.
+and at most 200 cost centers can have bounds of their own. Those limits are on what can be saved, not on the stored
+record: a record that couldn't be read couldn't be corrected either.
 
 **No switch can be turned on yet.** If one could, every model published between then and the version that notices new
 models would be new to it at once.
@@ -157,7 +162,7 @@ weren't approved one by one.
 | Slice | | Built |
 | --- | --- | --- |
 | 1 | Model classes, API only | **Yes** |
-| 2 | Model classes in the console | No |
+| 2 | Model classes in the console: one list of every model, saved once | **Yes** |
 | 3 | Rules and bounds, with a preview, API only. The switches can't be turned on | **Yes** |
 | 4 | New models are noticed and held, and administrators approve | No |
 | 5 | Rules and held models in the console | No |
