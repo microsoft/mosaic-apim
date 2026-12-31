@@ -51,6 +51,10 @@ interface GatewayView {
   sightings: GatewaySightings
   /** Why the keys can't be listed, when they can't. */
   keysError: unknown
+  /** Why the page can't say whether callers need a key, when it can't. */
+  ruleError: unknown
+  /** Why the API's current settings can't be shown, when they can't. */
+  apisError: unknown
 }
 
 /** What the last sync of each gateway saved. MOSAIC answers these from its own records, not from Azure. */
@@ -81,13 +85,16 @@ function useGatewayViews(apis: readonly GovernedApi[] | undefined, gateways: rea
       users: users[index]?.data,
     },
     keysError: subscriptions[index]?.error ?? products[index]?.error ?? null,
+    ruleError: observed[index]?.error ?? products[index]?.error ?? null,
+    apisError: observed[index]?.error ?? null,
   }))
   return views
 }
 
-const NO_VIEW: GatewayView = { sightings: {}, keysError: null }
+const NO_VIEW: GatewayView = { sightings: {}, keysError: null, ruleError: null, apisError: null }
 
-function KeyBadge({ rule }: { rule: KeyRule }) {
+function KeyBadge({ rule, error }: { rule: KeyRule | undefined; error: unknown }) {
+  if (!rule) return <span className={styles.muted}>{error ? 'Unavailable' : 'Loading...'}</span>
   return rule.required
     ? <Badge appearance="tint" color="informative">Key required</Badge>
     : <Badge appearance="tint" color="warning">No key required</Badge>
@@ -100,7 +107,14 @@ function accessToday(rule: KeyRule): string {
   const reason = rule.openProduct
     ? `The ${rule.openProduct} product lets callers use this API without a key.`
     : 'This API asks for no key.'
-  return `${reason} Unless its own policy checks callers some other way, anyone who can reach the gateway can call it. MOSAIC changes nothing about that.`
+  return `${reason} Unless a policy checks callers some other way, anyone who can reach the gateway can call it. MOSAIC changes nothing about that.`
+}
+
+function AccessToday({ rule, error }: { rule: KeyRule | undefined; error: unknown }) {
+  if (rule) return <Text>{accessToday(rule)}</Text>
+  return error
+    ? <ErrorState title="Unable to tell whether callers need a key" error={error} />
+    : <Loading label="Loading whether callers need a key..." />
 }
 
 function SyncNotice({ detail, gateway }: { detail?: GovernedApiDetail; gateway?: Gateway }) {
@@ -216,6 +230,11 @@ function TechnicalDetails({ api, view }: { api: GovernedApi; view: GatewayView }
   return (
     <details className={styles.disclosure}>
       <summary>Technical details</summary>
+      {view.apisError && !view.sightings.apis ? (
+        <Text className={styles.muted}>
+          What the last sync saw couldn&apos;t be loaded. These are the details from when the API was imported.
+        </Text>
+      ) : null}
       <dl className={styles.facts}>
         {rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
@@ -348,10 +367,10 @@ function ApiDetails({ api, view, catalog, onRemoved, removalFocusRef }: {
           {gateway && <>{' '}<EnvironmentBadge azureCloud={gateway.azureCloud ?? 'commercial'}
             environment={gateway.environment} catalog={catalog} size="small" /></>}
         </dd></div>
-        <div><dt>Key</dt><dd><KeyBadge rule={rule} /></dd></div>
+        <div><dt>Key</dt><dd><KeyBadge rule={rule} error={view.ruleError} /></dd></div>
         <div><dt>On record since</dt><dd>{formatTimestamp(api.createdAt)}</dd></div>
       </dl>
-      <Text>{accessToday(rule)}</Text>
+      <AccessToday rule={rule} error={view.ruleError} />
       <ExistingKeys api={api} view={view} />
       <Operations count={api.operationCount} detail={detail} />
       <TechnicalDetails api={api} view={view} />
@@ -377,9 +396,10 @@ function placeOf(view: GatewayView, catalog: EnvironmentCatalogView | undefined)
 
 function ApiRow({ api, view, catalog }: { api: GovernedApi; view: GatewayView; catalog?: EnvironmentCatalogView }) {
   const working = existingKeys(api, view.sightings, view.gateway)?.filter((key) => key.active).length
+  const rule = keyRule(api, view.sightings)
   const facts = [
     api.owningTeam ?? 'No owning team recorded',
-    keyRule(api, view.sightings).required ? 'Key required' : 'No key required',
+    ...(rule ? [rule.required ? 'Key required' : 'No key required'] : view.ruleError ? ['Key setting unavailable'] : []),
     ...(working === undefined ? [] : [plural(working, 'existing key')]),
   ]
   return (

@@ -118,10 +118,15 @@ export type KeyRule =
  * includes the API asks for none, whatever the API itself says and whether or not the product is
  * published: unpublishing only hides a product from the developer portal.
  * https://learn.microsoft.com/azure/api-management/api-management-subscriptions
+ *
+ * Undefined while what decides it isn't known. The record alone never answers: its setting may have
+ * changed since. It does answer for an API the last sync no longer found, which has nothing newer.
  */
-export function keyRule(api: GovernedApi, sightings: GatewaySightings): KeyRule {
+export function keyRule(api: GovernedApi, sightings: GatewaySightings): KeyRule | undefined {
+  if (!sightings.apis) return undefined
   if (!(sightingOf(api, sightings) ?? api).subscriptionRequired) return { required: false, openProduct: null }
-  const open = sightings.products?.find(
+  if (!sightings.products) return undefined
+  const open = sightings.products.find(
     (product) => !product.subscriptionRequired && includesApi(product, api.apiName),
   )
   return open ? { required: false, openProduct: open.displayName } : { required: true }

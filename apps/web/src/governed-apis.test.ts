@@ -91,14 +91,32 @@ describe('existingKeys', () => {
 describe('keyRule', () => {
   it('goes by the last sync, not by what was true when the API was imported', () => {
     const api = buildApi({ subscriptionRequired: true })
-    expect(keyRule(api, {})).toEqual({ required: true })
-    expect(keyRule(api, { apis: [buildSighting({ subscriptionRequired: false })] }))
+    expect(keyRule(api, { apis: [buildSighting({ subscriptionRequired: false })], products: [] }))
       .toEqual({ required: false, openProduct: null })
-    expect(keyRule(buildApi({ subscriptionRequired: false }), { apis: [buildSighting()] })).toEqual({ required: true })
+    expect(keyRule(buildApi({ subscriptionRequired: false }), { apis: [buildSighting()], products: [] }))
+      .toEqual({ required: true })
+  })
+
+  it('goes by the record for an API the last sync no longer found', () => {
+    expect(keyRule(buildApi({ subscriptionRequired: false }), { apis: [], products: [] }))
+      .toEqual({ required: false, openProduct: null })
+  })
+
+  it.each([true, false])('answers nothing from the record alone, when it says %s', (subscriptionRequired) => {
+    const api = buildApi({ subscriptionRequired })
+    expect(keyRule(api, {})).toBeUndefined()
+    expect(keyRule(api, { products: [] })).toBeUndefined()
+  })
+
+  it('waits for the products before saying a key is needed, because one could be open', () => {
+    expect(keyRule(buildApi(), { apis: [buildSighting()] })).toBeUndefined()
+    expect(keyRule(buildApi(), { apis: [buildSighting({ subscriptionRequired: false })] }))
+      .toEqual({ required: false, openProduct: null })
   })
 
   it('says no key is needed when a product that includes the API asks for none, published or not', () => {
     const rule = (state: string, apiNames: string[]) => keyRule(buildApi(), {
+      apis: [buildSighting()],
       products: [buildProduct({ displayName: 'Open data', subscriptionRequired: false, state, apiNames })],
     })
     expect(rule('published', ['orders-api'])).toEqual({ required: false, openProduct: 'Open data' })

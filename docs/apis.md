@@ -47,6 +47,9 @@ The API's policy can still check callers another way, such as with a token. MOSA
 Everything on the page comes from the gateway's last sync, so sync the gateway to see a recent change. The page warns
 you when that sync couldn't read everything, or no longer found the API.
 
+If MOSAIC can't load what the sync saved, the page says it can't tell whether callers need a key. It doesn't fall back
+to the setting it saw when the API was imported, which may have changed.
+
 ## What adopting an API does
 
 Adopting records that MOSAIC governs an API that already exists. It changes nothing in API Management, whether the

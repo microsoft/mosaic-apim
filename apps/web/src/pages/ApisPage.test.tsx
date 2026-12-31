@@ -116,7 +116,7 @@ describe('ApisPage', () => {
     expect(within(region).getByText('Look up customer orders.')).toBeVisible()
     expect(within(region).getByText(/^Order fulfilment/)).toBeVisible()
     expect(within(region).getByRole('link', { name: 'Contact' })).toHaveAttribute('href', 'mailto:orders@example.test')
-    expect(within(region).getByText('Key required')).toBeVisible()
+    expect(await within(region).findByText('Key required')).toBeVisible()
 
     const keys = await within(region).findByRole('table', { name: 'Keys that already reach this API' })
     const [, partner, retired] = within(keys).getAllByRole('row')
@@ -135,8 +135,8 @@ describe('ApisPage', () => {
   it('says plainly when an API can be called without a key', async () => {
     renderPage('/apis?selected=api_status')
     const region = await details()
-    expect(within(region).getByText('No key required')).toBeVisible()
-    expect(within(region).getByText(/This API asks for no key\. Unless its own policy checks callers/)).toBeVisible()
+    expect(await within(region).findByText('No key required')).toBeVisible()
+    expect(within(region).getByText(/This API asks for no key\. Unless a policy checks callers/)).toBeVisible()
     expect(within(region).getByText('Not recorded yet')).toBeVisible()
     expect(await within(region).findByText('MOSAIC has seen no key that opens this API.')).toBeVisible()
   })
@@ -147,6 +147,30 @@ describe('ApisPage', () => {
     const region = await details()
     expect(await within(region).findByText(/The Open data product lets callers use this API without a key\./)).toBeVisible()
     expect(within(region).getByText('No key required')).toBeVisible()
+  })
+
+  // The record says a key is needed. The setting may have changed since, or a product may be open.
+  it.each([
+    ['APIs', api.listGatewayApis],
+    ['products', api.listGatewayProducts],
+  ])('does not guess whether a key is needed when the saved %s cannot be loaded', async (_, request) => {
+    request.mockRejectedValue(new Error('The saved list is unavailable.'))
+    renderPage('/apis?selected=api_orders')
+    const region = await details()
+    expect(await within(region).findByText('Unable to tell whether callers need a key')).toBeVisible()
+    expect(within(region).getByText('Unavailable')).toBeVisible()
+    expect(within(region).queryByText(/^(No key|Key) required$/)).not.toBeInTheDocument()
+    const row = screen.getByRole('button', { name: /Orders API/ })
+    expect(row).toHaveTextContent('Key setting unavailable')
+    expect(row).not.toHaveTextContent('Key required')
+  })
+
+  it('says when the technical details are from the import, not the last sync', async () => {
+    api.listGatewayApis.mockRejectedValue(new Error('The saved list is unavailable.'))
+    renderPage('/apis?selected=api_orders')
+    const region = await details()
+    await userEvent.click(within(region).getByText('Technical details'))
+    expect(await within(region).findByText(/These are the details from when the API was imported/)).toBeVisible()
   })
 
   it('reports keys it could not load instead of saying there are none', async () => {
