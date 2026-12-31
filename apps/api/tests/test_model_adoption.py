@@ -13,13 +13,18 @@ from azure.cosmos.aio import CosmosClient
 from fastapi.testclient import TestClient
 from mosaic_api.budgets import Budget, budget_id
 from mosaic_api.config import Settings
-from mosaic_api.cost_centers import CostCenterLimit, CostCenterResourceAccess
+from mosaic_api.cost_centers import (
+    CostCenterLimit,
+    CostCenterLimitsUpdate,
+    CostCenterResourceAccess,
+)
 from mosaic_api.domain import EntitlementResource, general_cost_center_id
 from mosaic_api.environments import EnvironmentCatalog
 from mosaic_api.errors import ConflictError, NotFoundError, ValidationError
 from mosaic_api.main import create_app
 from mosaic_api.model_adoption import (
     MAX_CENTER_BOUNDS,
+    MAX_COUNT,
     AdoptionPolicy,
     AdoptionPolicyPreviewRequest,
     AdoptionPolicySave,
@@ -41,13 +46,16 @@ from mosaic_api.repositories import (
 from mosaic_api.repositories.cosmos_model_adoption import CosmosModelAdoptionRepository
 from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
 from mosaic_api.repositories.model_adoption import ModelAdoptionRepository
+from mosaic_api.services import model_access
+from mosaic_api.services.cost_centers import stored_cost_center
 from mosaic_api.services.directory import Actor
+from mosaic_api.services.model_access import ScopeBusyError
 from mosaic_api.services.model_adoption import (
     MAX_PREVIEWED,
     ModelAdoptionService,
     _bounds_changed,
 )
-from mosaic_api.services.model_classes import ModelClassService
+from mosaic_api.services.model_classes import ADOPTION_SCOPE, ModelClassService
 from mosaic_api.services.pricing import PricingService
 from pydantic import ValidationError as ModelValidationError
 from test_cost_centers import ok
@@ -92,6 +100,12 @@ class Desk(Estate):
             gateway_repository=self.gateways,
             adoption_repository=adoption,
         )
+        self.pricing = PricingService(
+            InMemoryPricingRepository(),
+            endpoint_repository=self.endpoints,
+            gateway_repository=self.gateways,
+            clock=lambda: NOW,
+        )
         self.rules = ModelAdoptionService(
             adoption,
             centers=self.cost_center_records,
@@ -99,25 +113,24 @@ class Desk(Estate):
             gateways=self.gateways,
             environments=self.environments,
             budgets=self.budgets,
-            pricing=PricingService(
-                InMemoryPricingRepository(),
-                endpoint_repository=self.endpoints,
-                gateway_repository=self.gateways,
-                clock=lambda: NOW,
-            ),
+            pricing=self.pricing,
             entitlements=self.grants,
             always_running=True,
             clock=lambda: NOW,
         )
 
-    async def another_model(self, number: int) -> None:
+    async def another_model(self, number: int, endpoint: str | None = None) -> None:
         """One more published model, like the estate's own."""
 
         model = await self.gateways.get_model_api(TENANT, self.model_id)
         publication = await self.gateways.get_publication(TENANT, self.publication_id)
         assert model is not None and publication is not None
         copy = publication.model_copy(
-            update={"id": f"publication-{number}", "model_api_id": f"model-{number}"}
+            update={
+                "id": f"publication-{number}",
+                "model_api_id": f"model-{number}",
+                "model_endpoint_id": endpoint or publication.model_endpoint_id,
+            }
         )
         await self.gateways.save_publication(copy, audit())
         await self.gateways.save_model_api(
@@ -349,6 +362,65 @@ async def test_the_stores_refusal_says_the_same_as_the_services(desk: Desk) -> N
         with pytest.raises(ConflictError) as refused:
             await attempt
         assert refused.value.details == {"reason": reason}
+
+
+async def test_every_save_and_removal_waits_for_the_one_lease(desk: Desk) -> None:
+    await desk.bound()
+    policy = await desk.save(rule())
+    current = await desk.classes.get(ACTOR)
+    classes = ModelClassSettingsUpdate(
+        revision=current.revision, classes=current.classes, assignments=[]
+    )
+    await desk.gateways.acquire_scope_lease(TENANT, ADOPTION_SCOPE, "another", lease_seconds=60)
+    for attempt in (
+        desk.bound(),
+        desk.save(rule(), expected_version=policy.version),
+        desk.rules.delete_policy(ACTOR, CENTER, policy.version),
+        desk.classes.save(ACTOR, classes),
+    ):
+        with pytest.raises(ScopeBusyError):
+            await attempt
+    assert await desk.rules.list_policies(ACTOR) == [policy]
+
+
+async def test_no_write_outlasts_its_lease(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    await desk.bound()
+    policy = await desk.save(rule())
+
+    async def stalls(*_: Any) -> Any:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(model_access, "LEASED_WRITE_SECONDS", 0.05)
+    desk.adoption.save = stalls  # type: ignore[method-assign]
+    desk.adoption.delete_policy = stalls  # type: ignore[method-assign]
+    for attempt in (
+        desk.bound(),
+        desk.save(rule(), expected_version=policy.version),
+        desk.rules.delete_policy(ACTOR, CENTER, policy.version),
+    ):
+        with pytest.raises(ConflictError, match="took too long"):
+            await attempt
+
+
+async def test_settings_past_todays_limits_can_be_read_and_corrected(desk: Desk) -> None:
+    """The limits were lowered once already. A record from before has to load to be fixed."""
+
+    huge = {**BOUNDS, "max_pooled_monthly_tokens": MAX_COUNT * 10}
+    centers = [
+        {"cost_center_id": CENTER},
+        *({"cost_center_id": f"center-{index}"} for index in range(MAX_CENTER_BOUNDS)),
+    ]
+    stored = {"id": adoption_settings_id(TENANT), "tenant_id": TENANT, "revision": 7}
+    await desk.adoption.save(
+        AdoptionSettings.model_validate({**stored, "bounds": huge, "center_bounds": centers}),
+        audit(),
+    )
+    read = await desk.rules.settings(ACTOR)
+    assert read.revision == 7 and read.bounds.max_pooled_monthly_tokens == MAX_COUNT * 10
+    for values in ({"bounds": huge}, {"bounds": BOUNDS, "center_bounds": centers}):
+        with pytest.raises(ModelValidationError, match=r"[Aa]t most"):
+            AdoptionSettingsUpdate.model_validate({"expected_revision": 7, **values})
+    assert (await desk.bound()).revision == 8
 
 
 async def test_a_class_cannot_be_removed_while_bounds_that_name_it_are_being_saved(
@@ -736,6 +808,55 @@ async def test_the_preview_counts_what_the_cost_center_already_has(desk: Desk) -
     [item] = (await desk.preview(rule())).items
     assert item.when_on.outcome == "blocked"
     assert "notPossible" in {check.code for check in item.when_on.checks}
+
+
+async def test_a_limit_on_something_gone_stops_the_next_model_too(desk: Desk) -> None:
+    """By hand, limits are saved as one list, and one that names nothing is refused."""
+
+    await desk.classify("small")
+    await desk.bound()
+    gone = CostCenterLimit(
+        resource=EntitlementResource(kind="modelApi", id="gone"), pool={"monthly_calls": 5}
+    )
+    for center in (CENTER, GENERAL):
+        await stored_cost_center(desk.cost_center_records, ACTOR, center)
+        current = await desk.cost_center_records.get_cost_center(TENANT, center)
+        assert current is not None
+        await desk.cost_center_records.save_cost_center(
+            current.model_copy(update={"limits": [gone]}), audit()
+        )
+        access = None if center == GENERAL else "requestOnly"
+        [item] = (await desk.preview(rule(access=access), center=center)).items
+        assert item.when_on.outcome == "blocked"
+        messages = [check.message for check in item.when_on.checks if check.code == "notPossible"]
+        with pytest.raises(ValidationError) as refused:
+            await desk.cost_centers.set_limits(
+                ACTOR, center, CostCenterLimitsUpdate(limits=[gone])
+            )
+        # The same check, so the same words.
+        assert messages == [refused.value.message]
+
+
+async def test_prices_are_read_only_for_the_models_shown(desk: Desk) -> None:
+    for number in range(MAX_PREVIEWED + 1):
+        await desk.another_model(number, endpoint=f"endpoint-{number}")
+    await desk.classify("small")
+    await desk.bound()
+    price = desk.pricing.pricer
+    asked: list[set[str]] = []
+
+    async def noted(tenant_id: str, endpoint_ids: Any = None) -> Any:
+        asked.append(set(endpoint_ids))
+        return await price(tenant_id, endpoint_ids)
+
+    desk.pricing.pricer = noted  # type: ignore[method-assign]
+    await desk.preview(rule(), resource={"kind": "modelApi", "id": "model-7"})
+    first = await desk.preview(rule())
+    await desk.preview(rule(), skip=first.next_skip)
+    assert asked[0] == {"endpoint-7"}
+    assert [len(item) for item in asked[1:]] == [MAX_PREVIEWED, 2]
+    # Past the last one there's nothing to price.
+    assert (await desk.preview(rule(), skip=1000)).items == [] and len(asked) == 3
 
 
 async def test_every_classified_model_can_be_previewed(desk: Desk) -> None:

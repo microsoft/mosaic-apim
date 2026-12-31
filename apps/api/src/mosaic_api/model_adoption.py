@@ -35,12 +35,14 @@ from mosaic_api.model_classes import (
 )
 
 MAX_RULES = 20
-# With every one of them changed at once, the record and its audit entry still fit one transaction.
+# What one save may hold, so that the record and its audit entry always fit one transaction. The
+# stored record has no such limit, because one that couldn't be read couldn't be corrected either.
 MAX_CENTER_BOUNDS = 200
+MAX_COUNT = 1_000_000_000_000_000
 
 ClassKey = Annotated[str, Field(pattern=CLASS_KEY_PATTERN)]
 RecordId = Annotated[str, Field(min_length=1, max_length=128)]
-Count = Annotated[int, Field(ge=1, le=1_000_000_000_000_000, strict=True)]
+Count = Annotated[int, Field(ge=1, strict=True)]
 Dollars = Annotated[float, Field(ge=0, le=100_000_000, allow_inf_nan=False)]
 # ``hold`` prepares the add and waits for a person. ``add`` doesn't ask.
 AdoptionMode = Literal["hold", "add"]
@@ -109,7 +111,7 @@ class CenterBounds(Ceilings):
 
 class AdoptionBoundsSettings(MosaicModel):
     bounds: AdoptionBounds = Field(default_factory=AdoptionBounds)
-    center_bounds: list[CenterBounds] = Field(default_factory=list, max_length=MAX_CENTER_BOUNDS)
+    center_bounds: list[CenterBounds] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def names_each_center_once(self) -> Self:
@@ -150,6 +152,16 @@ class AdoptionSettingsUpdate(AdoptionBoundsSettings):
     enabled: bool = False
     automation_enabled: bool = False
     contacts_may_write: bool = False
+
+    @model_validator(mode="after")
+    def fits_one_save(self) -> Self:
+        if len(self.center_bounds) > MAX_CENTER_BOUNDS:
+            raise ValueError(f"At most {MAX_CENTER_BOUNDS} cost centers can have their own bounds")
+        for bounds in (self.bounds, *self.center_bounds):
+            for name in Ceilings.model_fields:
+                if (getattr(bounds, name) or 0) > MAX_COUNT:
+                    raise ValueError(f"A limit can be {MAX_COUNT:,} at most")
+        return self
 
 
 # -- a cost center's rules -----------------------------------------------------------------------

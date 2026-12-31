@@ -106,11 +106,14 @@ whether it was replaced later.
 turning access off to forgetting the gateway, whether it still runs or not, and keeps its place through the wait.
 MOSAIC works out what each publication allows with the checks that decide an unpublish and a removal, including
 whether it may change the API Management service and whether an MCP server still has grants. So the page doesn't
-offer what would be refused at that moment. A run that still holds its publication's lock is shown as unfinished,
-whatever result or end is on record, because the lock refuses every change until the run is recovered. Three things
-are shown instead, because they matter more: that the run is known to have been cut off, that the publication was
-never closed to somebody, and that the gateway answered since it was closed, if recovering the run wouldn't start a
-new wait. Nothing is offered then either.
+offer what would be refused at that moment. While anything holds a publication's lock, the publication is shown as
+having an unfinished change, and nothing is offered, because the lock refuses every change. That's so for a run,
+whatever result or end is on record, until it's recovered. It's also so for a save or a plan that holds the lock for a
+moment, and for an apply or an unpublish that stopped before its run was saved. Letting go of a lock without a run
+starts no new wait, so the times stay as they are. Three things are shown instead, because they matter more: that a
+run is known to have been cut off, that the publication was never closed to somebody, and that the gateway answered
+since it was closed, if letting go of the lock wouldn't start a new wait. MOSAIC knows that a run was cut off once it
+has saved that on the run, even if it couldn't update the publication. Nothing is offered then either.
 
 **Once nothing is published on a gateway, forgetting it needs only MOSAIC's own records.** The API Management service
 may be deleted too, or MOSAIC may have lost its access to it. There's one exception: if MOSAIC's sign-in API for MCP

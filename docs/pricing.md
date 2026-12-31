@@ -70,7 +70,7 @@ until an administrator enters or publishes a suitable billing-derived rate. Thes
 ## Billing data: import, review, publish
 
 **Pricing > Billing data** accepts an uploaded extraction or a read-only connection to Azure,
-AWS, or GCP. Both paths use the same normalization and review pipeline. No billing data changes a
+AWS, or GCP. It can also [connect to Anthropic](#anthropic-let-mosaic-fetch-a-month), with more than read access. All paths use the same normalization and review pipeline. No billing data changes a
 price until an administrator chooses **Publish rates**.
 
 1. Choose the **pricing cloud** and **source month**. The default is the previous complete UTC
@@ -257,15 +257,15 @@ upload.
 
 > **If MOSAIC's API runs in Azure Government, this leaves it.** The sign-in and the two reports go to Anthropic, a
 > commercial service outside Azure Government. What MOSAIC sends is a Microsoft Entra token, the connection's IDs and the
-> month it asks for, never a prompt. This hasn't been tested from there. **Check access** says so too. Register the issuer
+> month it asks for, never a prompt. This hasn't been tested from there. The page and **Check access** say so too. Register the issuer
 > with the [Azure Government address](model-endpoints.md#sign-in-to-anthropic-without-a-key).
 
-It has been tested only against stand-ins for Anthropic and Microsoft Entra. **There's no page for it in the console
-yet**, so for now an administrator sets it up through MOSAIC's API.
+It has been tested only against stand-ins for Anthropic and Microsoft Entra.
+[The walkthrough](walkthroughs/anthropic-billing.md) goes through the setup step by step, in the console.
 
 **The identity that signs in is the API's own**: the system-assigned identity of the App Service that runs MOSAIC's API.
 It's the same one for a fetch you ask for and a scheduled one, and never a gateway's or one of MOSAIC's app
-registrations. Its object ID goes into the rule:
+registrations. Its object ID goes into the rule. The console's page shows it, if MOSAIC can look it up. So does this:
 
 ```powershell
 az webapp identity show --resource-group <resource group> --name <API app> --query principalId --output tsv
@@ -285,7 +285,11 @@ az webapp identity show --resource-group <resource group> --name <API app> --que
    as the audience, and the object ID above. **A rule that names no object ID would let every identity in your tenant
    manage your Anthropic organization.**
 
-**In MOSAIC**, send the settings to `POST /api/v1/pricing/billing/anthropic-connections`. None of them is secret.
+**In MOSAIC**, open **Pricing > Billing data**, select **New billing connection** and choose **Anthropic (Claude API)**.
+The page compares this with the upload. Choose **MOSAIC fetches them**, then enter the four IDs. None of them is secret.
+A saved connection is listed with the others, with **Check access**, **Fetch month**, **Edit** and **Delete**.
+
+**Through the API**, send the same settings to `POST /api/v1/pricing/billing/anthropic-connections`:
 
 ```json
 {
@@ -303,15 +307,27 @@ az webapp identity show --resource-group <resource group> --name <API app> --que
 | Then | Send |
 | --- | --- |
 | Check access | `POST .../anthropic-connections/<id>/check`. It signs in, asks each report for one row, and warns if the token lasts over an hour |
-| Fetch a month | `POST .../anthropic-connections/<id>/runs`, with `{"sourceMonth": "<YYYY-MM>"}` or nothing for the last complete month |
+| Fetch a month | `POST .../anthropic-connections/<id>/runs`, with `{"sourceMonth": "<YYYY-MM>"}` or nothing for the last month that's complete in UTC. Anthropic's reports start in January 2026 |
 | Change or remove it | `PATCH` or `DELETE .../anthropic-connections/<id>`. The organization and the workspace can't change: add a new connection for another one. Months it fetched stay. **Removing it doesn't archive the rule** |
 
 A fetched month appears in **Billing data** as a draft, with the same review, exclusions and comparison as an uploaded
 file. Nothing is published until you publish it.
 
-- **A rule is for billing or for gateways, never both.** MOSAIC refuses a connection whose rule an endpoint's gateways
-  sign in with, and an endpoint whose rule a connection uses. It checks again each time before it signs in. It can't see
-  a rule that something else uses.
+- **A rule is for billing or for gateways, never both.** MOSAIC refuses a new connection, or a change to how one signs
+  in, if an endpoint's gateways use its rule. It refuses a new endpoint with a rule that a connection uses. If the two
+  come to share one some other way, **MOSAIC refuses to sign in for billing**. **Check access** and every fetch fail, and
+  say which endpoint has the rule. You can still rename the connection or turn its schedule off. MOSAIC can't see a rule
+  that something else uses.
+- **That refusal doesn't stop the gateways.** A published gateway signs in to Anthropic by itself, without asking MOSAIC.
+  If the rule lets it in too, it can get a token that manages your whole Anthropic organization. In the Claude Console,
+  do one of these:
+  - Take only the gateways' object IDs off the rule. **Make sure that the API's own object ID is still on it.** A rule
+    that names no object ID lets in every identity in your tenant.
+  - Archive the rule, and give every connection that uses it a new one.
+
+  A gateway can use a token it already has until that expires. After that its calls to Claude fail, until you publish the
+  models from [an endpoint with a rule of its own](model-endpoints.md#sign-in-to-anthropic-without-a-key). MOSAIC can't
+  apply models that sign in this way yet, so no gateway it has published is affected today.
 - **A token is used for one check or one fetch.** It stays in memory and is never stored, logged or shown. If it runs
   out during a fetch, MOSAIC signs in once more and starts both reports again, and then gives up. So a month that takes
   longer to read than a token lasts can't be fetched. Give the rule a longer token lifetime if that happens.

@@ -4,7 +4,7 @@ import ast
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -14,7 +14,7 @@ from azure.cosmos.aio import CosmosClient
 from conftest import reviewed_unpublish
 from fastapi.testclient import TestClient
 from mosaic_api.config import Settings
-from mosaic_api.domain import ModelApi
+from mosaic_api.domain import ModelApi, utc_now
 from mosaic_api.errors import ConflictError, ValidationError
 from mosaic_api.main import create_app
 from mosaic_api.model_classes import (
@@ -33,7 +33,7 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.repositories.cosmos_cost_centers import CosmosCostCenterRepository
 from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
-from mosaic_api.services import model_classes
+from mosaic_api.services import model_access, model_classes
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.model_classes import ModelClassService
 from pydantic import ValidationError as ModelValidationError
@@ -275,11 +275,8 @@ async def test_two_saves_that_both_passed_the_revision_check_keep_only_one(
     async def ran_out(*_: Any, **__: Any) -> AsyncIterator[str]:
         yield "nobody"
 
-    async def unnoticed(*_: Any) -> None:
-        return None
-
     monkeypatch.setattr(model_classes, "scope_lease", ran_out)
-    monkeypatch.setattr(model_classes, "keep_lease", unnoticed)
+    monkeypatch.setattr(model_classes, "leased_write", ran_out)
 
     if saved_before:
         await desk.save()
@@ -486,16 +483,39 @@ async def test_a_save_answers_with_what_it_saved_and_not_with_what_came_next(des
         await desk.save(choice(MODEL, "frontier"), revision=view.revision)
 
 
-async def test_a_save_stops_when_its_lease_ran_out(
+@pytest.mark.parametrize("changes", [True, False])
+async def test_a_save_stops_when_someone_took_over_its_lease(desk: Desk, changes: bool) -> None:
+    """Even one with nothing to write: what it read may not be what's saved any more."""
+
+    view = await desk.save(choice(MODEL, "small"))
+    read = desk.gateways.list_model_apis
+
+    async def too_slow(tenant_id: str, **values: Any) -> list[ModelApi]:
+        found = await read(tenant_id, **values)
+        lease = (TENANT, model_classes.ADOPTION_SCOPE)
+        if lease in desk.gateways.scope_leases:
+            later = utc_now() + timedelta(minutes=1)
+            desk.gateways.scope_leases[lease] = ("another", later)
+        return found
+
+    desk.gateways.list_model_apis = too_slow  # type: ignore[method-assign]
+    with pytest.raises(ConflictError, match="took too long"):
+        await desk.save(
+            choice(MODEL, "frontier" if changes else "small"), revision=view.revision
+        )
+    assert len(desk.audits()) == 1
+
+
+async def test_a_write_gives_up_before_its_lease_can_run_out(
     desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def expired(*_: Any) -> None:
-        raise ConflictError("This took too long")
+    async def stalls(*_: Any) -> Any:
+        await asyncio.sleep(60)
 
-    monkeypatch.setattr(model_classes, "keep_lease", expired)
-    with pytest.raises(ConflictError):
+    monkeypatch.setattr(model_access, "LEASED_WRITE_SECONDS", 0.05)
+    desk.records.save_model_class_settings = stalls  # type: ignore[method-assign]
+    with pytest.raises(ConflictError, match="took too long"):
         await desk.save(choice(MODEL, "small"))
-    assert desk.audits() == []
 
 
 async def test_who_set_a_class_stays_until_the_class_changes(desk: Desk) -> None:

@@ -1398,10 +1398,19 @@ class GatewayService:
                 ),
                 imported_from_snapshot_id=api.snapshot_id,
                 imported_by=actor.object_id,
+                etag=existing.etag if existing else None,
             )
             event = self._audit(actor, "modelApi.imported", record.id, resource_type="modelApi")
             async with lease.write():
-                imported.append(await self._repository.save_model_api(record, event))
+                # A record that was there is replaced only as it was read. If it was deleted since,
+                # writing it again would bring it back with its old creation time, and with that the
+                # class it had (ADR 0058).
+                write = (
+                    self._repository.replace_model_api
+                    if existing
+                    else self._repository.save_model_api
+                )
+                imported.append(await write(record, event))
         logger.info(
             "model_apis_imported",
             gateway_id=gateway_id,

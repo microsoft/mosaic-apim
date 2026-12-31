@@ -25,6 +25,19 @@ Saving = Callable[[], AbstractAsyncContextManager[None]]
 
 
 @asynccontextmanager
+async def bounded_save() -> AsyncIterator[None]:
+    """Around a save, with a lease or without: a stalled one is given up, and that's said."""
+
+    try:
+        async with asyncio.timeout(LEASED_WRITE_SECONDS):
+            yield
+    except TimeoutError:
+        raise UpstreamError(
+            "MOSAIC couldn't tell whether this was saved. Reload the page before you try again."
+        ) from None
+
+
+@asynccontextmanager
 async def rule_lease(gateways: GatewayRepository, tenant_id: str) -> AsyncIterator[Saving]:
     """Held while a rule is looked for and saved, so the other side can't save it in between.
 
@@ -37,14 +50,8 @@ async def rule_lease(gateways: GatewayRepository, tenant_id: str) -> AsyncIterat
         @asynccontextmanager
         async def saving() -> AsyncIterator[None]:
             await keep_lease(gateways, tenant_id, RULE_SCOPE, owner)
-            try:
-                async with asyncio.timeout(LEASED_WRITE_SECONDS):
-                    yield
-            except TimeoutError:
-                raise UpstreamError(
-                    "MOSAIC couldn't tell whether this was saved. Reload the page before you try "
-                    "again."
-                ) from None
+            async with bounded_save():
+                yield
 
         yield saving
 

@@ -267,7 +267,8 @@ The wait is different in two cases:
 
 [Recovering an interrupted operation](access.md#recovering-an-interrupted-operation) says what to check before you
 confirm. If the recovery's answer says that no run was saved, nothing was changed: you don't need a report, and the 24
-hours don't start again. See [A lock whose run was never saved](access.md#a-lock-whose-run-was-never-saved).
+hours don't start again. The page can't tell you that. It shows such a change as unfinished too. See
+[A lock whose run was never saved](access.md#a-lock-whose-run-was-never-saved).
 
 **MOSAIC refuses the report** while a caller is still enabled, if a run starts or finishes or a proof run is recorded
 while you're reporting, or if a proof run or a counted call shows that the runtime was running after you closed it. A

@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from copy import deepcopy
+from datetime import timedelta
 from typing import Any, cast
 
 import pytest
@@ -15,8 +16,10 @@ from mosaic_api.domain import (
     Entitlement,
     EntitlementResource,
     EntitlementSubject,
+    ModelApi,
     deterministic_id,
     new_id,
+    utc_now,
 )
 from mosaic_api.errors import ConflictError
 from mosaic_api.notifications import NotificationEventType
@@ -64,10 +67,11 @@ class Container:
         for index, operation in enumerate(batch_operations):
             kind, arguments = operation[0], operation[1]
             options: dict[str, Any] = operation[2] if len(operation) > 2 else {}
-            if kind == "create":
+            if kind in {"create", "upsert"}:
                 body = arguments[0]
                 item_id = body["id"]
-                status = 409 if (partition_key, item_id) in staged else 201
+                exists = (partition_key, item_id) in staged
+                status = 201 if not exists else 409 if kind == "create" else 200
             elif kind in {"replace", "delete"}:
                 if kind == "replace":
                     item_id, body = arguments
@@ -216,6 +220,36 @@ async def test_cosmos_locks_never_expire_and_cannot_be_stolen() -> None:
     )
 
 
+@pytest.mark.parametrize("store", ["memory", "cosmos"])
+async def test_a_lock_says_who_took_it_and_when(store: str) -> None:
+    repository = (
+        InMemoryGatewayRepository() if store == "memory" else gateway_repository(Cosmos())
+    )
+    assert await repository.read_publication_lock("tenant", "publication") is None
+    taken = []
+    for owner in ("first", "second"):
+        earliest = utc_now()
+        await repository.acquire_publication_lock("tenant", "publication", owner)
+        lock = await repository.read_publication_lock("tenant", "publication")
+        assert lock and lock.owner_id == owner
+        assert lock.taken_at and earliest <= lock.taken_at <= utc_now()
+        assert await repository.read_publication_lock("other-tenant", "publication") is None
+        taken.append(lock.taken_at)
+        await repository.release_publication_lock("tenant", "publication", owner)
+        assert await repository.read_publication_lock("tenant", "publication") is None
+    assert taken == sorted(taken)
+
+
+async def test_a_cosmos_lock_without_a_time_still_says_who_holds_it() -> None:
+    cosmos = Cosmos()
+    repository = gateway_repository(cosmos)
+    await repository.acquire_publication_lock("tenant", "publication", "first")
+    [item] = cosmos.containers["desired"].items.values()
+    del item["createdAt"]
+    assert await repository.read_publication_lock("tenant", "publication") == ("first", None)
+    assert await repository.get_publication_lock("tenant", "publication") == "first"
+
+
 async def test_cosmos_release_checks_etag_after_reading_owner() -> None:
     cosmos = Cosmos()
     repository = gateway_repository(cosmos)
@@ -224,6 +258,34 @@ async def test_cosmos_release_checks_etag_after_reading_owner() -> None:
     with pytest.raises(ConflictError):
         await repository.release_publication_lock("tenant", "publication", "first")
     assert await repository.get_publication_lock("tenant", "publication") == "new-owner"
+
+
+async def test_cosmos_replaces_a_model_only_as_it_was_read() -> None:
+    """An import that read a model can't write it over a deletion, or over the one made after."""
+
+    repository = gateway_repository(Cosmos())
+    model = ModelApi(
+        id="model",
+        tenant_id="tenant",
+        gateway_id="gateway",
+        api_name="chat",
+        display_name="Chat",
+        path="chat",
+        publication_id="publication",
+    )
+    await repository.save_model_api(model, _event("modelApi.imported"))
+    read = await repository.get_model_api("tenant", "model")
+    assert read is not None and read.etag
+    await repository.delete_model_api(read, _event("modelApi.removed"))
+    with pytest.raises(ConflictError):
+        await repository.replace_model_api(read, _event("modelApi.imported"))
+    assert await repository.get_model_api("tenant", "model") is None
+    later = model.model_copy(update={"created_at": model.created_at + timedelta(days=1)})
+    await repository.save_model_api(later, _event("modelApi.imported"))
+    with pytest.raises(ConflictError):
+        await repository.replace_model_api(read, _event("modelApi.imported"))
+    kept = await repository.get_model_api("tenant", "model")
+    assert kept is not None and kept.created_at == later.created_at
 
 
 async def test_memory_audit_does_not_mutate_entitlements() -> None:
