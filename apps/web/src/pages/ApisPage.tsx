@@ -125,10 +125,13 @@ function AccessToday({ rule, error }: { rule: KeyRule | undefined; error: unknow
     : <Loading label="Loading whether callers need a key..." />
 }
 
-function SyncNotice({ detail, gateway }: { detail?: GovernedApiDetail; gateway?: Gateway }) {
-  if (!detail) return null
-  const gone = detail.inLatestSync === false
-  if (!gone && detail.inLatestSync === true && !gateway?.lastSyncError) return null
+function SyncNotice({ gatewayId, detail, gateway }: {
+  gatewayId: string; detail?: GovernedApiDetail; gateway?: Gateway
+}) {
+  const gone = detail?.inLatestSync === false
+  // The gateway's own error is enough to warn, even while the API's details are loading or unavailable.
+  const incomplete = Boolean(gateway?.lastSyncError) || (detail !== undefined && detail.inLatestSync !== true)
+  if (!gone && !incomplete) return null
   return (
     <MessageBar intent="warning">
       <MessageBarBody>
@@ -136,7 +139,7 @@ function SyncNotice({ detail, gateway }: { detail?: GovernedApiDetail; gateway?:
           ? 'The last sync no longer found this API on the gateway. The record stays until you remove it.'
           : <>
               The last sync couldn&apos;t read everything on this gateway, so what you see here may be out of date.{' '}
-              <Link className={styles.link} to={`/gateways/${detail.api.gatewayId}`}>See what it reported</Link>
+              <Link className={styles.link} to={`/gateways/${gatewayId}`}>See what it reported</Link>
             </>}
       </MessageBarBody>
     </MessageBar>
@@ -364,7 +367,7 @@ function ApiDetails({ api, view, catalog, onRemoved, removalFocusRef }: {
           <Button appearance="subtle" onClick={() => { remove.reset(); setRemoving(true) }}>Remove record</Button>
         </div>
       </div>
-      <SyncNotice detail={detail.data} gateway={gateway} />
+      <SyncNotice gatewayId={api.gatewayId} detail={detail.data} gateway={gateway} />
       <Text className={styles.summary}>
         {api.summary ?? <span className={styles.muted}>No description yet. Choose Describe to say what this API is for.</span>}
       </Text>
@@ -454,14 +457,18 @@ export function ApisPage() {
     go(next)
   }, [params, go, location.pathname])
 
-  // Leaving the import puts the reader on what they imported, not at the top of the page.
+  // Leaving the import puts the reader on what they imported, or on the list's heading when nothing is
+  // selected, because a narrow page hides the empty details.
   const previousMode = useRef(workbench.mode)
   useEffect(() => {
     if (previousMode.current && !workbench.mode) {
-      document.querySelector<HTMLElement>(`[aria-label="${DETAIL_LABEL}"]`)?.focus({ preventScroll: true })
+      const target = workbench.selectedId === null
+        ? headingRef.current
+        : document.querySelector<HTMLElement>(`[aria-label="${DETAIL_LABEL}"]`)
+      target?.focus({ preventScroll: true })
     }
     previousMode.current = workbench.mode
-  }, [workbench.mode])
+  }, [workbench.mode, workbench.selectedId])
 
   function closeImport(importedId?: string) {
     const next = new URLSearchParams(params)

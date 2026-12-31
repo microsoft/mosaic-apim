@@ -233,6 +233,18 @@ describe('ApisPage', () => {
     expect(await within(await details()).findByText(message)).toBeVisible()
   })
 
+  it.each([
+    ['loading', () => new Promise<GovernedApiDetail>(() => {})],
+    ['unavailable', () => Promise.reject(new Error('The record is unavailable.'))],
+  ])("warns about the gateway's last sync while the API's own details are %s", async (_, answer) => {
+    api.getGovernedApi.mockImplementation(answer)
+    api.listGateways.mockResolvedValue([buildGateway({ lastSyncError: 'Subscriptions could not be read.' })])
+    renderPage('/apis?selected=api_orders')
+    const region = await details()
+    expect(await within(region).findByText(/couldn.t read everything/)).toBeVisible()
+    expect(within(region).getByRole('link', { name: 'See what it reported' })).toHaveAttribute('href', '/gateways/gateway_1')
+  })
+
   it('does not warn after a complete sync that saw the API', async () => {
     renderPage('/apis?selected=api_orders')
     const region = await details()
@@ -355,6 +367,33 @@ describe('ApisPage', () => {
     expect(query().has('mode')).toBe(false)
     expect(query().has('importGateway')).toBe(false)
     expect(screen.getByRole('region', { name: 'API details' })).toHaveFocus()
+  })
+
+  it('says in the import list only what the API itself shows about keys', async () => {
+    api.listGovernedApiCandidates.mockResolvedValue({
+      gatewayId: 'gateway_1', lastSyncedAt: '2026-12-01T12:05:00Z', lastSyncError: null,
+      candidates: [
+        // An open product may let callers in without a key, and this list doesn't have the products.
+        candidate({ productNames: ['starter'] }),
+        candidate({ apiName: 'status', displayName: 'Status', subscriptionRequired: false, operationCount: 1 }),
+      ],
+    })
+    renderPage('/apis?import=gateway_1')
+    await screen.findByRole('checkbox', { name: 'Import HR directory' })
+    expect(screen.getByText('1 operation · No key required')).toBeVisible()
+    expect(screen.getByText('2 operations')).toBeVisible()
+    expect(screen.queryByText(/Key required/)).not.toBeInTheDocument()
+  })
+
+  it('puts focus on the list heading when an import is left with nothing selected', async () => {
+    const user = userEvent.setup()
+    api.listGovernedApiCandidates.mockResolvedValue({
+      gatewayId: 'gateway_1', lastSyncedAt: '2026-12-01T12:05:00Z', lastSyncError: null, candidates: [candidate()],
+    })
+    renderPage('/apis?import=gateway_1')
+    await screen.findByRole('checkbox', { name: 'Import HR directory' })
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('heading', { level: 2, name: 'APIs on record' })).toHaveFocus()
   })
 
   it('invites a first import when nothing is on record, and asks no gateway for anything', async () => {

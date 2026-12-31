@@ -197,7 +197,8 @@ function ImportFromGatewaySession({
                 : item.governedAs === 'mcpServer'
                   ? 'Managed under MCPs'
                   : undefined,
-            detail: `${item.operationCount} operation${item.operationCount === 1 ? '' : 's'} · ${item.subscriptionRequired ? 'Key required' : 'No key required'}`,
+            // A product can also let callers in without a key, and this list doesn't have the products.
+            detail: `${item.operationCount} operation${item.operationCount === 1 ? '' : 's'}${item.subscriptionRequired ? '' : ' · No key required'}`,
             signals: [
               ...(!item.governedAs && item.aiKind !== 'none'
                 ? [`Looks like a model API (${AI_KIND_LABELS[item.aiKind]}). It usually belongs in Models.`]

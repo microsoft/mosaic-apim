@@ -44,6 +44,7 @@ includes the API asks for none, because
 [API Management then accepts calls without a key](https://learn.microsoft.com/azure/api-management/api-management-subscriptions),
 whether or not the product is published.
 The API's policy can still check callers another way, such as with a token. MOSAIC doesn't look for that here.
+The import list doesn't look at products. It says **No key required** only when the API's own setting asks for none.
 
 Everything on the page comes from the gateway's last sync, so sync the gateway to see a recent change. The page warns
 you when that sync couldn't read everything, or no longer found the API.
