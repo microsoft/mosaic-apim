@@ -292,6 +292,8 @@ class PricingOverview(MosaicModel):
     scheduled_workers_always_on: bool = False
     scheduled_billing_connections: int = 0
     billing_schedule_warning: str | None = None
+    # Set in Azure Government, where the console says it before anyone connects Anthropic.
+    anthropic_billing_notice: str | None = None
 
 
 class UnpricedRow(MosaicModel):
@@ -849,6 +851,7 @@ class PricingService:
             scheduled_workers_always_on=self._scheduled_workers_always_on,
             scheduled_billing_connections=scheduled_connections,
             billing_schedule_warning=schedule_warning,
+            anthropic_billing_notice=self.anthropic_billing.notice,
         )
 
     async def price_list(self, actor: Actor, cloud: str) -> PriceListView:
@@ -2111,7 +2114,12 @@ class PricingService:
         req = request or BillingRunTriggerRequest()
         today = self._today()
         reference_today = today
-        if connection.schedule.time_zone:
+        # Anthropic's months are UTC's. The schedule's time zone says when it runs, not which day
+        # it is for someone who asks.
+        in_utc = (
+            isinstance(connection, AnthropicBillingConnection) and acquisition_kind != "scheduled"
+        )
+        if connection.schedule.time_zone and not in_utc:
             try:
                 tz_today = self._clock().astimezone(ZoneInfo(connection.schedule.time_zone)).date()
                 if tz_today > reference_today:

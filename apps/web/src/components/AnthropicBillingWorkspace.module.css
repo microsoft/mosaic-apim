@@ -1,0 +1,151 @@
+.muted {
+  color: var(--mosaic-text-muted);
+}
+
+.form {
+  display: grid;
+  gap: 24px;
+}
+
+.section {
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 8px;
+  background: var(--mosaic-surface);
+}
+
+.section h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+.ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.way,
+.wayChosen {
+  padding: 12px 14px;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 8px;
+  background: var(--mosaic-surface);
+  cursor: pointer;
+}
+
+.wayChosen {
+  border-color: var(--mosaic-primary);
+  background: var(--mosaic-primary-soft);
+}
+
+.wayHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.compare {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.compare th,
+.compare td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--mosaic-border-soft);
+  text-align: left;
+  vertical-align: top;
+}
+
+.compare thead th {
+  color: var(--mosaic-text-muted);
+  font-size: 12px;
+}
+
+.compare tbody th {
+  width: 26%;
+  font-weight: 600;
+}
+
+.compare td {
+  width: 37%;
+}
+
+.details summary {
+  width: fit-content;
+  color: var(--mosaic-primary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.setup {
+  margin: 8px 0 0;
+  padding-left: 22px;
+  max-width: 80ch;
+  display: grid;
+  gap: 6px;
+  line-height: 1.5;
+}
+
+.setup ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+}
+
+.setup code,
+.facts code,
+.identity code {
+  font-family: var(--mosaic-font-mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.identity {
+  margin-top: 10px;
+  padding: 10px 12px;
+  width: fit-content;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  border: 1px solid var(--mosaic-border-soft);
+  border-radius: 6px;
+  background: var(--mosaic-surface-subtle);
+}
+
+.facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 20px;
+}
+
+.facts dt {
+  color: var(--mosaic-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.facts dd {
+  margin: 2px 0 0;
+}
