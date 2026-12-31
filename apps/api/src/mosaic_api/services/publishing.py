@@ -770,6 +770,10 @@ def _removal_reason(
     return "Delete a subscription MOSAIC created. Its keys stop working."
 
 
+class _CatalogRecordChanged(ConflictError):
+    """A model's catalog record was removed or edited between reading it and linking it."""
+
+
 class PublishingService:
     def __init__(
         self,
@@ -1303,8 +1307,27 @@ class PublishingService:
             return await self._materialize_model_api(actor, publication)
 
     async def _materialize_model_api(self, actor: Actor, publication: Publication) -> ModelApi:
+        """Record the published API in the catalog, linked to its publication.
+
+        A record that's there is replaced only as it was read. Written over a removal, it would come
+        back with its old creation time, and with that the class it had (ADR 0058). So if it was
+        removed or edited since, this reads it once more and decides again: a removed one is made
+        new, and an edited one keeps the edit.
+        """
+
         if not self._owns(publication, PublishedResourceKind.API, publication.api_name):
             raise ConflictError("MOSAIC cannot materialize an API it does not own")
+        try:
+            saved = await self._save_linked_model_api(actor, publication)
+        except _CatalogRecordChanged:
+            saved = await self._save_linked_model_api(actor, publication)
+        current = await self.get_publication(actor, publication.id)
+        await self._repository.record_publication_state(
+            current.model_copy(update={"model_api_id": saved.id, "updated_at": utc_now()})
+        )
+        return saved
+
+    async def _save_linked_model_api(self, actor: Actor, publication: Publication) -> ModelApi:
         record_id = model_api_id(actor.tenant_id, publication.gateway_id, publication.api_name)
         existing = await self._repository.get_model_api(actor.tenant_id, record_id)
         if existing and existing.publication_id not in {None, publication.id}:
@@ -1323,10 +1346,16 @@ class PublishingService:
         }
         if publication.provider == ModelProvider.AWS_BEDROCK:
             changes["cost_telemetry"] = "aggregateOnly"
+        event = self._audit(actor, "modelApi.publicationLinked", record_id, "modelApi")
         if existing:
-            record = existing.model_copy(update=changes)
-        else:
-            record = ModelApi(
+            try:
+                return await self._repository.replace_model_api(
+                    existing.model_copy(update=changes), event
+                )
+            except ConflictError as exc:
+                raise _CatalogRecordChanged(exc.message) from exc
+        return await self._repository.save_model_api(
+            ModelApi(
                 id=record_id,
                 tenant_id=actor.tenant_id,
                 gateway_id=publication.gateway_id,
@@ -1341,15 +1370,9 @@ class PublishingService:
                 ai_signals=["Published and owned by MOSAIC"],
                 imported_by=actor.object_id,
                 **changes,
-            )
-        saved = await self._repository.save_model_api(
-            record, self._audit(actor, "modelApi.publicationLinked", record.id, "modelApi")
+            ),
+            event,
         )
-        current = await self.get_publication(actor, publication.id)
-        await self._repository.record_publication_state(
-            current.model_copy(update={"model_api_id": record.id, "updated_at": utc_now()})
-        )
-        return saved
 
     async def publishable_models(self, actor: Actor, gateway_id: str) -> list[PublishableModel]:
         gateway = await self._load_gateway(actor, gateway_id)
@@ -4590,9 +4613,14 @@ class PublishingService:
         current = await self._repository.get_publication(publication.tenant_id, publication.id)
         if current is None:
             raise ConflictError("The publication disappeared while applying")
-        await self._materialize_model_api(
-            Actor(run.actor_object_id or "system:publishing", publication.tenant_id), current
-        )
+        try:
+            await self._materialize_model_api(
+                Actor(run.actor_object_id or "system:publishing", publication.tenant_id), current
+            )
+        except _CatalogRecordChanged:
+            # The gateway already runs what was asked. Failing here would take that back over a
+            # catalog entry, which an administrator can still link from the publication.
+            logger.warning("model_api_not_linked", publication_id=publication.id, run_id=run.id)
         if access_snapshot:
             await self._project_bindings(current, access_snapshot, run)
             gateway = await self._repository.get_gateway(current.tenant_id, current.gateway_id)
