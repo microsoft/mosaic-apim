@@ -458,8 +458,15 @@ Without `--run` it only reads what MOSAIC saved. `--run check` signs in and look
 fetches a month as a draft too, and publishes nothing. AWS charges a fraction of a cent for the requests. Google
 charges for one query, up to the connection's limit, once the month's free amount is used.
 
-The report has figures, model names and codes. It has no name of an account, bucket, table or role, and no message
-from the provider. The amounts are your own spend, so decide who sees it.
+**A new draft replaces one that's waiting for review** for the same connection and month. What someone mapped on the old
+one can't be edited or published any more. So `--run month` stops first if there is one. Publish it, or add
+`--replace-draft`. Without `--source-month`, a draft of any month stops it.
+
+The report has figures, the names of public models, and codes from a fixed list. Anything else a failure says shows as
+`notListed`, and a model named after a resource of yours shows as "a model of your own". So it has no name of an account,
+bucket, table or role, and no message from the provider. The amounts are your own spend, so decide who sees it.
+
+It says `"shown": true` for a month only if at least one model has a count or a price.
 
 ### Keyless sign-in to OpenAI
 

@@ -10,9 +10,15 @@ Without ``--run`` it only reads what MOSAIC has saved. Each ``--run`` step reach
 - ``--run month`` does that, then fetches one month as a draft. Google may charge for one query, up
   to the connection's limit. Nothing is published, whatever the draft holds.
 
-The report has figures, model names and MOSAIC's own codes. It has no name of an account, a bucket,
-a table or a role, and no message, because a message can repeat one. Read those on the page in
-MOSAIC. The amounts are your own spend, so decide who sees the file.
+**The new draft replaces one that's waiting for review** for the same connection and month. The
+mappings saved on that one can't be edited or published any more. So ``--run month`` stops, before it
+reaches the provider, if there is one. Publish it first, or add ``--replace-draft``.
+
+The report has figures, the names of public models, and codes from the lists below. It has no name of
+an account, a bucket, a table or a role, and no message, because a message can repeat one. A code
+that isn't listed is given as ``notListed``, and a model named after a resource of yours as "a model
+of your own". Read those on the page in MOSAIC. The amounts are your own spend, so decide who sees
+the file.
 """
 
 import argparse
@@ -38,14 +44,43 @@ from scripts.verify_model_access import ADMIN_CONTROL_TOKEN, VerificationFailed,
 BILLING = "/api/v1/pricing/billing"
 POLLS = 40
 POLL_SECONDS = 15.0
-# What a failed step may say about itself. Each is a code of MOSAIC's or a status, never a name.
-CODES = ("reason", "stage", "awsErrorCode", "status", "httpStatus", "field", "setting")
-CODE = re.compile(r"[A-Za-z0-9_.-]{1,60}")
-FIGURES = (
+# What a failed step may say about itself. MOSAIC's details can hold any text under these names, such
+# as a network error that names a bucket's address. So only a value listed here is repeated.
+OTHER = "notListed"
+CODES = {
+    "stage": {
+        "entraToken", "stsTokenExchange", "serviceAccountImpersonation", "serviceAccountJwtExchange",
+    },
+    "reason": {
+        # MOSAIC's own
+        "audienceIsEntraTokenExchange", "bedrockRuntimeKeyRejected", "billingAudienceInvalid",
+        "billingAudienceMissing", "bytesBilledLimitExceeded", "credentialAddressRefused",
+        "entraTokenUnreadable", "entraTokenVersion", "externalIdUnsupportedForWebIdentity",
+        "noBillingData", "roleInUse", "serviceAccountsDiffer",
+        # Google's. See https://docs.cloud.google.com/bigquery/docs/error-messages
+        "accessDenied", "backendError", "billingNotEnabled", "forbidden", "internalError", "invalid",
+        "invalidQuery", "notFound", "quotaExceeded", "rateLimitExceeded", "resourcesExceeded",
+        "responseTooLarge", "stopped", "tableUnavailable", "timeout", "unauthorized",
+    },
+    "awsErrorCode": {
+        "AccessDenied", "AuthorizationHeaderMalformed", "ExpiredToken", "ExpiredTokenException",
+        "IDPCommunicationError", "IDPRejectedClaim", "InternalError", "InvalidAccessKeyId",
+        "InvalidIdentityToken", "InvalidRequest", "InvalidToken", "NoSuchBucket", "NoSuchKey",
+        "PermanentRedirect", "RegionDisabledException", "RequestTimeTooSkewed", "RequestTimeout",
+        "ServiceUnavailable", "SignatureDoesNotMatch", "SlowDown", "TemporaryRedirect", "Throttling",
+        "ValidationError",
+    },
+    "setting": {"MOSAIC_BILLING_FEDERATION_AUDIENCE"},
+}
+STATUSES = ("status", "httpStatus")
+# What MOSAIC puts for an answer from AWS that has no code.
+HTTP_CODE = re.compile(r"HTTP\d{3}")
+# One of these has to be there to show that a count or a price was read. A total alone doesn't.
+COUNTS_AND_PRICES = (
     "inputTokens", "cachedInputTokens", "cacheWriteTokens", "outputTokens", "ptuHours",
     "inputPerMillion", "cachedInputPerMillion", "outputPerMillion", "ptuHourly",
-    "totalEligibleCostUsd", "publishable",
 )
+FIGURES = (*COUNTS_AND_PRICES, "totalEligibleCostUsd", "publishable")
 
 
 class NotShown(Exception):
@@ -60,9 +95,27 @@ def codes_of(details: object) -> dict[str, Any]:
     if not isinstance(details, dict):
         return {}
     return {
-        name: details[name] for name in CODES
-        if isinstance(details.get(name), str | int) and CODE.fullmatch(str(details[name]))
+        **{
+            name: value if value in listed or HTTP_CODE.fullmatch(value) else OTHER
+            for name, listed in CODES.items() if isinstance(value := details.get(name), str)
+        },
+        **{name: details[name] for name in STATUSES if type(details.get(name)) is int},
     }
+
+
+def model_name(rate: dict[str, Any]) -> str:
+    """The model, unless its name was taken from a resource of the customer's own.
+
+    MOSAIC does that for Google when the bill's own description names no model it knows. A public
+    model's resource is under ``publishers/``.
+    """
+
+    own = re.compile(rf"(?:^|/)models/{re.escape(rate['model'])}(?![A-Za-z0-9._-])", re.IGNORECASE)
+    for field in ("sourceResourceName", "sourceResourceId"):
+        resource = rate.get(field) or ""
+        if own.search(resource) and "publishers/" not in resource:
+            return "a model of your own"
+    return str(rate["model"])
 
 
 class Mosaic:
@@ -107,6 +160,17 @@ class Mosaic:
         )
         return result
 
+    def waiting(self, identifier: str, month: str | None) -> list[str]:
+        """The months with a draft that a fetch would replace. Without a month, it can be any."""
+
+        runs: list[dict[str, Any]] = self._ask(
+            "GET", f"/runs?connectionId={quote(identifier, safe='')}", "list the connection's drafts"
+        )
+        return sorted({
+            run["sourceMonth"] for run in runs
+            if run["status"] == "readyForReview" and month in (None, run["sourceMonth"])
+        })
+
     def fetch(self, identifier: str, month: str | None) -> dict[str, Any]:
         run: dict[str, Any] = self._ask(
             "POST", f"/connections/{quote(identifier, safe='')}/runs", "fetch the month",
@@ -130,8 +194,11 @@ def month_figures(run: dict[str, Any]) -> dict[str, Any]:
     left_out: Counter[str] = Counter()
     left_out_usd: Counter[str] = Counter()
     for item in run.get("evidenceItems", []):
-        if reason := item.get("excludedReason"):
-            left_out[reason] += item.get("rowCount", 1)
+        # A row that counts can have an amount left out of it, such as one of Google's credits.
+        whole = item.get("usageCategory") == "excluded"
+        if whole or item.get("excludedReason"):
+            reason = item.get("excludedReason") or "noReasonGiven"
+            left_out[reason] += item.get("rowCount", 1) if whole else 0
             left_out_usd[reason] += item.get("excludedCostUsd", 0.0)
     return {
         "status": run["status"],
@@ -142,7 +209,7 @@ def month_figures(run: dict[str, Any]) -> dict[str, Any]:
         },
         "models": [
             {
-                "model": rate["model"],
+                "model": model_name(rate),
                 **{name: rate[name] for name in ("serviceTier", "routingMode") if rate.get(name)},
                 **{name: rate[name] for name in FIGURES if rate.get(name) is not None},
             }
@@ -160,7 +227,7 @@ def month_figures(run: dict[str, Any]) -> dict[str, Any]:
 
 def verify(
     mosaic: Mosaic, identifier: str, step: str | None, month: str | None, report: dict[str, Any],
-    *, wait: Callable[[float], None] = time.sleep,
+    *, replace_draft: bool = False, wait: Callable[[float], None] = time.sleep,
 ) -> None:
     """Fill in ``report`` as far as it gets. Raises ``NotShown`` where it stops."""
 
@@ -176,6 +243,12 @@ def verify(
     report["savedStatus"] = connection["status"]
     if step is None:
         return
+    if step == "month" and not replace_draft and (months := mosaic.waiting(identifier, month)):
+        raise NotShown(
+            "A draft is waiting for review, and a new fetch of its month would replace it. What was "
+            "mapped on it couldn't be edited or published any more. Publish it first, name another "
+            "month, or add --replace-draft.", draftMonths=months,
+        )
     result = mosaic.check(identifier)
     report["check"] = {
         "status": result["status"],
@@ -196,7 +269,7 @@ def verify(
     report["month"] = month_figures(run)
     if run["status"] != "readyForReview":
         raise NotShown("The month didn't become a draft. Its page in MOSAIC says why.")
-    if not report["month"]["models"]:
+    if not any(model.get(name) for model in report["month"]["models"] for name in COUNTS_AND_PRICES):
         raise NotShown("The month was read, and it has no model with a price or a count.")
 
 
@@ -211,10 +284,16 @@ def main(
     parser.add_argument("--connection-id", required=True, help="The billing connection's ID")
     parser.add_argument("--run", choices=("check", "month"), help="Reach the provider. See above")
     parser.add_argument("--source-month", help="YYYY-MM, with --run month. Default: the last one")
+    parser.add_argument(
+        "--replace-draft", action="store_true",
+        help="With --run month, go on though a draft is waiting for review. The new one replaces it",
+    )
     parser.add_argument("--report", type=Path, required=True, help="Where to write the report")
     args = parser.parse_args(argv)
     if args.source_month and args.run != "month":
         parser.error("--source-month needs --run month")
+    if args.replace_draft and args.run != "month":
+        parser.error("--replace-draft needs --run month")
     try:
         origin = https_origin(args.api_base_url)
     except VerificationFailed as error:
@@ -232,7 +311,7 @@ def main(
         try:
             verify(
                 Mosaic(http, origin, token), args.connection_id, args.run, args.source_month,
-                report, wait=wait,
+                report, replace_draft=args.replace_draft, wait=wait,
             )
             report["shown"] = args.run is not None
         except NotShown as error:
