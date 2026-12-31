@@ -25,7 +25,7 @@ import {
   useAnnounce,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
-import { AddRegular, ArrowDownloadRegular, ArrowUploadRegular, ServerRegular, SparkleRegular } from '@fluentui/react-icons'
+import { AddRegular, ArrowDownloadRegular, ArrowUploadRegular, ServerRegular, SparkleRegular, TagRegular } from '@fluentui/react-icons'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
@@ -96,13 +96,14 @@ import { WorkspaceDialog } from '../components/WorkspaceDialog'
 import { ModelEndpointEditor, ModelEndpointEnvironmentEditor } from '../components/ModelEndpointEditor'
 import { DeployModelWorkspace } from '../components/DeployModelWorkspace'
 import { ModelDiscoveryWorkbench } from '../components/ModelDiscoveryWorkbench'
+import { ModelClasses } from '../components/ModelClasses'
 import { NewModels } from '../components/NewModels'
 import { DeploymentIdentity, DeploymentReadiness } from '../components/DeploymentReadiness'
 import { completeWorkspaceNavigation } from '../components/WorkspaceLeaveGuard'
 import { UnpublishDialog } from '../components/UnpublishDialog'
 import { CatalogSummaryDetails, CatalogSummaryEditor } from '../components/CatalogSummaryEditor'
 import { useFocusAwareAnnounce } from '../components/useFocusAwareAnnounce'
-import { AI_KIND_LABELS, CAPACITY_TYPE_LABELS, PROCESSING_SCOPE_LABELS } from '../labels'
+import { AI_KIND_LABELS, CAPACITY_TYPE_LABELS, PROCESSING_SCOPE_LABELS, providerLabel, providerLabels } from '../labels'
 import {
   PUBLICATION_STATUS_LABELS,
   formatTimestamp,
@@ -124,7 +125,6 @@ import type {
   ModelEndpointCapabilities,
   ModelEndpointSuggestion,
   ModelEndpointStatus,
-  ModelProvider,
   Publication,
   PublishPlan,
   PublicationStatus,
@@ -151,20 +151,6 @@ const statusClasses: Record<ModelEndpointStatus, string> = {
   degraded: styles.degradedBadge,
   unauthorized: styles.attentionBadge,
   unreachable: styles.attentionBadge,
-}
-
-const providerLabels: Record<ModelProvider, string> = {
-  azureOpenAi: 'Azure OpenAI',
-  azureAiFoundry: 'Azure AI Foundry',
-  openAiCompatible: 'OpenAI compatible',
-  awsBedrock: 'AWS Bedrock',
-  googleVertex: 'Google Vertex AI',
-  anthropic: 'Anthropic API',
-  openAi: 'OpenAI API',
-}
-
-function providerLabel(provider: string): string {
-  return Object.hasOwn(providerLabels, provider) ? providerLabels[provider as ModelProvider] : provider
 }
 
 function endpointProviderLabel(endpoint: ModelEndpoint): string {
@@ -2450,6 +2436,7 @@ function ModelEndpoints({ onMessage, onReview }: {
 const modelSections = [
   { value: 'published', label: 'Published models', icon: <ArrowUploadRegular /> },
   { value: 'imported', label: 'Imported model APIs', icon: <ArrowDownloadRegular /> },
+  { value: 'classes', label: 'Classes', icon: <TagRegular /> },
   { value: 'newModels', label: 'New models', icon: <SparkleRegular /> },
   { value: 'endpoints', label: 'Model endpoints', icon: <ServerRegular /> },
 ]
@@ -2529,6 +2516,7 @@ export function ModelsPage() {
         onSelect={(value) => { if (!pendingOperations) selectSection(value) }}>
         {section === 'published' && <PublishedModels onMessage={setLiveBanner} onPublish={() => workspace.open('publish')} />}
         {section === 'imported' && <ImportedModelApis onRemoved={setLiveBanner} onImport={() => workspace.open('import')} />}
+        {section === 'classes' && <ModelClasses mutationKey={MODELS_PAGE_MUTATION_KEY} />}
         {section === 'newModels' && <NewModels />}
         {section === 'endpoints' && <ModelEndpoints onMessage={setLiveBanner} onReview={() => {
           const next = new URLSearchParams(location.search)

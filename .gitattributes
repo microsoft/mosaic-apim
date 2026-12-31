@@ -1,2 +1,5 @@
 # Preserve vendored asset bytes so provenance hashes work on every platform.
 apps/api/src/mosaic_api/static/** -text
+
+# People copy this one to Cloud Shell, where a Windows line ending breaks it.
+infra/billing-access/gcp/setup.sh text eol=lf
