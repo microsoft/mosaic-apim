@@ -2114,7 +2114,12 @@ class PricingService:
         req = request or BillingRunTriggerRequest()
         today = self._today()
         reference_today = today
-        if connection.schedule.time_zone:
+        # Anthropic's months are UTC's. The schedule's time zone says when it runs, not which day
+        # it is for someone who asks.
+        in_utc = (
+            isinstance(connection, AnthropicBillingConnection) and acquisition_kind != "scheduled"
+        )
+        if connection.schedule.time_zone and not in_utc:
             try:
                 tz_today = self._clock().astimezone(ZoneInfo(connection.schedule.time_zone)).date()
                 if tz_today > reference_today:

@@ -169,10 +169,12 @@ as the script, with the same code, and the file they make goes through the same 
 - Entra is asked only for an application ID URI, and never for its own token-exchange audience. Both are checked when a
   connection is saved and again before Entra is asked. A token for Azure's own services would work there, for whoever
   received it.
-- A rule is for billing or for gateways. Each side refuses the other's when it's saved, and a connection checks again
-  before each sign-in, also the second one of a fetch. A gateway with the billing rule could manage the organization.
-  Both sides hold one lease, and renew it right before the save. If the look took longer than the lease, nothing is
-  saved.
+- A rule is for billing or for gateways, because a gateway with the billing rule could manage the organization. What
+  enforces that is a check before each sign-in, also the second one of a fetch.
+  - Each side also refuses the other's rule when it's set up. Both hold one lease, and renew it right before the save. If
+    the look took longer than the lease, nothing is saved.
+  - Later changes are refused only where they touch those settings: how a connection signs in, or an endpoint's Anthropic
+    settings. So a schedule that can only fail can be turned off.
 - What Anthropic answers to a failed sign-in is never repeated, because it could quote the request.
 
 **The identity is the API's system-assigned one**, for a person's fetch and for the schedule, because both use the same

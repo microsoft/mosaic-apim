@@ -141,6 +141,15 @@ def settles_on(month: str) -> date:
     return parse_source_month(month)[1] + timedelta(days=1) + _SETTLES_AFTER
 
 
+def reported_month(month: str) -> tuple[date, date]:
+    """A month's first and last day, if Anthropic's reports go back that far."""
+
+    first, last = parse_source_month(month)
+    if first < _FIRST_DAY:
+        raise ValidationError("Anthropic's reports start in January 2026.")
+    return first, last
+
+
 def _caller(
     http: httpx.AsyncClient,
     credential: str,
@@ -156,9 +165,7 @@ def _caller(
 def _asked(workspace_id: str, month: str, rows: int) -> dict[str, list[tuple[str, str]]]:
     """What each report is asked. This is everything MOSAIC ever asks them."""
 
-    first, last = parse_source_month(month)
-    if first < _FIRST_DAY:
-        raise ValidationError("Anthropic's reports start in January 2026.")
+    first, last = reported_month(month)
     asked = [
         ("starting_at", f"{first}T00:00:00Z"),
         ("ending_at", f"{last + timedelta(days=1)}T00:00:00Z"),

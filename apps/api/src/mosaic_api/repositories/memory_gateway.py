@@ -21,6 +21,7 @@ from mosaic_api.errors import ConflictError
 from mosaic_api.governed_apis import GovernedApi
 from mosaic_api.model_pools import ModelPool
 from mosaic_api.observed import ObservedEntity
+from mosaic_api.repositories.base import PublicationLock
 from mosaic_api.repositories.observation_writes import (
     GATEWAY_AUTHORED_FIELDS,
     PUBLISHED_CHANGED,
@@ -48,6 +49,7 @@ class InMemoryGatewayRepository:
         self.publish_plans: dict[str, PublishPlan] = {}
         self.publish_runs: dict[str, PublishRun] = {}
         self.publication_locks: dict[tuple[str, str], str] = {}
+        self.publication_locks_taken_at: dict[tuple[str, str], datetime] = {}
         self.scope_leases: dict[tuple[str, str], tuple[str, datetime]] = {}
         self.audit_events: dict[str, AuditEvent] = {}
         self._gateway_versions: dict[str, int] = {}
@@ -546,9 +548,17 @@ class InMemoryGatewayRepository:
                 details={"id": publication_id, "lockOwner": self.publication_locks[key]},
             )
         self.publication_locks[key] = owner_id
+        self.publication_locks_taken_at[key] = utc_now()
 
     async def get_publication_lock(self, tenant_id: str, publication_id: str) -> str | None:
         return self.publication_locks.get((tenant_id, publication_id))
+
+    async def read_publication_lock(
+        self, tenant_id: str, publication_id: str
+    ) -> PublicationLock | None:
+        key = (tenant_id, publication_id)
+        owner = self.publication_locks.get(key)
+        return PublicationLock(owner, self.publication_locks_taken_at.get(key)) if owner else None
 
     async def release_publication_lock(
         self, tenant_id: str, publication_id: str, owner_id: str

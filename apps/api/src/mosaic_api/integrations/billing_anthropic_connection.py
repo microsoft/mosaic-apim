@@ -41,6 +41,7 @@ from mosaic_api.integrations.billing_anthropic import (
     MonthFigures,
     has_figures,
     read_month,
+    reported_month,
     reports_nothing,
     request_id,
     settles_on,
@@ -58,7 +59,7 @@ SCHEDULED_FETCH_SECONDS = 900
 _LONG_TOKEN_SECONDS = 3600
 
 _APPLICATION_ID_URI = re.compile(r"api://[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
-_SCOPES = re.compile(r"[a-z_]{1,40}:[a-z_]{1,40}( [a-z_]{1,40}:[a-z_]{1,40}){0,9}")
+_SCOPE = re.compile(r"[a-z_]{1,40}:[a-z_]{1,40}")
 
 _REFUSED = (
     "Anthropic never says why. The authentication history in the Claude Console does. If it says "
@@ -173,6 +174,7 @@ class AnthropicBillingConnector:
         passed since the caller looked.
         """
 
+        reported_month(month)
         seconds = self._scheduled_fetch_seconds if scheduled else self._fetch_seconds
         longest_wait = LONGEST_WAIT_SECONDS if scheduled else PERSON_WAIT_SECONDS
         try:
@@ -251,7 +253,6 @@ class AnthropicBillingConnector:
                 "api://<application ID>."
             )
         require_federation_audience(audience)
-        asked_at = monotonic()
         try:
             assertion = await self._entra.token_for(audience)
         except (AzureError, UpstreamAuthorizationError):
@@ -259,6 +260,7 @@ class AnthropicBillingConnector:
                 f"Microsoft Entra gave MOSAIC's API no token for {audience}. Check that an app "
                 "registration in this tenant has that application ID URI."
             ) from None
+        asked_at = monotonic()
         try:
             reply = await self._http.post(
                 TOKEN_URL,
@@ -300,13 +302,15 @@ def _signed_in(reply: httpx.Response, asked_at: float) -> _SignedIn:
             "Anthropic's answer to the sign-in isn't in the form its documentation describes, so "
             "MOSAIC can't use it."
         )
-    if not (isinstance(scope, str) and _SCOPES.fullmatch(scope)):
-        scope = None
-    elif ADMIN_SCOPE not in scope.split():
-        raise UpstreamError(f"The rule gives the scope {scope}. {_REPORT_HINTS[403]}")
+    scopes = scope.split() if isinstance(scope, str) else []
+    # Only what looks like a scope is repeated. The one that's needed is looked for in all of it.
+    shown = " ".join([name for name in scopes if _SCOPE.fullmatch(name)][:10]) or None
+    if scope and ADMIN_SCOPE not in scopes:
+        gives = f"gives the scope {shown}" if shown else "doesn't give MOSAIC the scope it needs"
+        raise UpstreamError(f"The rule {gives}. {_REPORT_HINTS[403]}")
     lasts = said.get("expires_in")
     known = isinstance(lasts, int) and not isinstance(lasts, bool) and lasts > 0
-    return _SignedIn(token, scope, lasts if known else None, asked_at)
+    return _SignedIn(token, shown, lasts if known else None, asked_at)
 
 
 def _took_too_long(seconds: float) -> UpstreamError:
