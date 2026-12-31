@@ -495,7 +495,7 @@ deletes anything, and deletes the API first.
 | Method | Route under `/api/v1` | Result |
 | --- | --- | --- |
 | POST | `/publications/{id}/unpublish-plan` | The unpublish plan to review. Removes nothing and changes nothing on the publication |
-| POST | `/publications/{id}/unpublish?plan={planId}` | Runs that plan, `202` with the run. Without a plan, `409` with reason `planRequired`; with a plan the publication has outgrown, `409` with reason `stalePlan` |
+| POST | `/publications/{id}/unpublish?plan={planId}` | Runs that plan, `202` with the run. Without a plan, `409` with reason `planRequired`; with a plan the publication has outgrown, `409` with reason `stalePlan`. A `409` with reason `modelApiChanged` means someone changed the model's catalog entry at that moment: nothing was unpublished, so try again |
 
 Apply runs only publish plans, and unpublish only unpublish plans. Grants stay in MOSAIC, and a
 governed grant shows its runtime access as revoked. The Published models table shows the publication

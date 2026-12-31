@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -69,7 +69,11 @@ from mosaic_api.repositories import (
 from mosaic_api.services.cost_centers import CostCenterService
 from mosaic_api.services.directory import Actor, DirectoryService
 from mosaic_api.services.entitlements import EntitlementService
-from mosaic_api.services.model_access import gateway_mutation_scope, publication_lock
+from mosaic_api.services.model_access import (
+    gateway_mutation_scope,
+    model_api_offered,
+    publication_lock,
+)
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.publishing import PublishingService
 
@@ -829,6 +833,63 @@ async def test_an_apply_never_fails_because_a_catalog_record_keeps_changing(
     monkeypatch.undo()
     linked = await harness.service.link_model_api(ACTOR, harness.publication_id)
     assert linked.publication_id == harness.publication_id
+
+
+@pytest.mark.parametrize("name", [str, str.upper])
+async def test_an_import_waits_for_the_publication_however_its_name_is_written(
+    harness: Harness, name: Callable[[str], str]
+) -> None:
+    """API Management ignores case in names, so an import finds the API either way."""
+
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    await harness.gateways.acquire_publication_lock(TENANT, publication.id, "an-apply")
+    with pytest.raises(ConflictError) as busy:
+        await harness.gateway_service.import_model_apis(
+            ACTOR, publication.gateway_id, ImportRequest(api_names=[name(publication.api_name)])
+        )
+    assert busy.value.details["id"] == publication.id
+
+
+async def test_a_model_that_was_never_linked_is_not_offered_after_an_unpublish(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As an import it would be, although the gateway doesn't serve it any more."""
+
+    before = await _imported_not_linked(harness)
+    replace = harness.gateways.replace_model_api
+
+    async def changed_again(_record: ModelApi, _event: AuditEvent) -> ModelApi:
+        raise ConflictError("The model API changed; reload it and try again")
+
+    monkeypatch.setattr(harness.gateways, "replace_model_api", changed_again)
+    assert (await harness.apply()).status == PublishRunStatus.SUCCEEDED
+    assert harness.gateways.model_apis[before.id].publication_id is None
+
+    # Still changing: nothing is removed, and it can be tried again.
+    writes = list(harness.apim.writes)
+    with pytest.raises(ConflictError, match="nothing was unpublished"):
+        await reviewed_unpublish(harness.service, ACTOR, harness.publication_id)
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    assert harness.apim.writes == writes and publication.has_applied_api()
+
+    monkeypatch.setattr(harness.gateways, "replace_model_api", replace)
+    run = await reviewed_unpublish(harness.service, ACTOR, harness.publication_id)
+    await harness.service.wait_for_idle()
+    assert (await harness.service.get_run(ACTOR, run.id)).status == PublishRunStatus.SUCCEEDED
+    after = harness.gateways.model_apis[before.id]
+    assert after.publication_id == harness.publication_id
+    assert after.created_at == before.created_at
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    assert not model_api_offered(after, publication)
+
+
+async def test_an_unpublish_does_not_bring_back_a_removed_catalog_record(harness: Harness) -> None:
+    before = await _imported_not_linked(harness)
+    await harness.gateway_service.delete_model_api(ACTOR, before.id)
+    run = await reviewed_unpublish(harness.service, ACTOR, harness.publication_id)
+    await harness.service.wait_for_idle()
+    assert (await harness.service.get_run(ACTOR, run.id)).status == PublishRunStatus.SUCCEEDED
+    assert before.id not in harness.gateways.model_apis
 
 
 async def test_model_materialization_linking_and_reimport_preserve_metadata(

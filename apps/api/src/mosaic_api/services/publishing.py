@@ -1328,6 +1328,36 @@ class PublishingService:
         )
         return saved
 
+    async def _link_before_unpublish(self, actor: Actor, publication: Publication) -> None:
+        """Link the API's catalog record, if there is one that no publication has.
+
+        An unlinked record counts as an import, which the gateway serves whatever MOSAIC does. So
+        people would still be offered the model after its API is gone. An Apply can leave one, and
+        so can importing the API again after its record was removed.
+        """
+
+        if not self._owns(publication, PublishedResourceKind.API, publication.api_name):
+            return
+        record = await self._repository.get_model_api(
+            actor.tenant_id,
+            model_api_id(actor.tenant_id, publication.gateway_id, publication.api_name),
+        )
+        if record is None or record.publication_id is not None:
+            return
+        try:
+            await self._repository.replace_model_api(
+                record.model_copy(
+                    update={"publication_id": publication.id, "updated_at": utc_now()}
+                ),
+                self._audit(actor, "modelApi.publicationLinked", record.id, "modelApi"),
+            )
+        except ConflictError as exc:
+            raise ConflictError(
+                "Someone changed this model's catalog entry just now, so nothing was unpublished. "
+                "Try again.",
+                details={"id": publication.id, "reason": "modelApiChanged"},
+            ) from exc
+
     async def _save_linked_model_api(self, actor: Actor, publication: Publication) -> ModelApi:
         record_id = model_api_id(actor.tenant_id, publication.gateway_id, publication.api_name)
         existing = await self._repository.get_model_api(actor.tenant_id, record_id)
@@ -3055,6 +3085,7 @@ class PublishingService:
             )
         # If an operator released this lock meanwhile, stop before anything is saved.
         await self._assert_lock(publication, run)
+        await self._link_before_unpublish(actor, publication)
         await save_new_run(self._repository, run)
         await self._mark_applying(publication, run.id)
         self._spawn(self._run_unpublish(publication, gateway, plan, run))
@@ -4620,7 +4651,8 @@ class PublishingService:
             )
         except _CatalogRecordChanged:
             # The gateway already runs what was asked. Failing here would take that back over a
-            # catalog entry, which an administrator can still link from the publication.
+            # catalog entry. An administrator can still link it from the publication, and an
+            # unpublish does so first.
             logger.warning("model_api_not_linked", publication_id=publication.id, run_id=run.id)
         if access_snapshot:
             await self._project_bindings(current, access_snapshot, run)

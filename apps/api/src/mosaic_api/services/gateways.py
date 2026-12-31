@@ -1335,8 +1335,10 @@ class GatewayService:
             publications = await self._repository.list_publications(
                 actor.tenant_id, gateway_id=gateway_id
             )
+            # An API is matched by its name in any case, so its publication has to be too.
+            requested = {name.casefold() for name in request.api_names}
             for publication in sorted(publications, key=lambda item: item.id):
-                if publication.api_name in request.api_names:
+                if publication.api_name.casefold() in requested:
                     await stack.enter_async_context(
                         publication_lock(self._repository, actor.tenant_id, publication.id)
                     )
@@ -1404,11 +1406,11 @@ class GatewayService:
             async with lease.write():
                 # A record that was there is replaced only as it was read. If it was deleted since,
                 # writing it again would bring it back with its old creation time, and with that the
-                # class it had (ADR 0058).
+                # class it had (ADR 0058). A new one is made only while there's none.
                 write = (
                     self._repository.replace_model_api
                     if existing
-                    else self._repository.save_model_api
+                    else self._repository.create_model_api
                 )
                 imported.append(await write(record, event))
         logger.info(

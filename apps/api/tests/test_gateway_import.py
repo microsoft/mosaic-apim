@@ -334,6 +334,32 @@ async def test_a_model_changed_while_it_is_imported_again_is_not_written_over(si
         assert again.created_at == left[0].created_at
 
 
+async def test_a_model_added_while_it_is_imported_is_not_written_over() -> None:
+    """Linking a published model adds its record too. Written over, it would lose that link."""
+
+    repository = InMemoryGatewayRepository()
+    service = build_gateway_service(FakeApim(), repository)
+    gateway = await _registered_and_synced(service)
+    request = ImportRequest(api_names=["chat-api"])
+    [first] = await service.import_model_apis(ACTOR, gateway.id, request)
+    await service.delete_model_api(ACTOR, first.id)
+    linked = first.model_copy(update={"publication_id": "publication", "etag": None})
+    read = repository.get_model_api
+
+    async def then_linked(tenant_id: str, model_api_id: str) -> ModelApi | None:
+        repository.get_model_api = read  # type: ignore[method-assign]
+        found = await read(tenant_id, model_api_id)
+        assert found is None
+        await repository.create_model_api(linked, _imported(linked))
+        return found
+
+    repository.get_model_api = then_linked  # type: ignore[method-assign]
+    with pytest.raises(ConflictError, match="try again"):
+        await service.import_model_apis(ACTOR, gateway.id, request)
+    [kept] = await service.list_model_apis(ACTOR, gateway.id)
+    assert kept.publication_id == "publication" and kept.created_at == first.created_at
+
+
 async def test_reimporting_preserves_administrator_authored_catalog_metadata(
     gateway_service: GatewayService,
 ) -> None:
