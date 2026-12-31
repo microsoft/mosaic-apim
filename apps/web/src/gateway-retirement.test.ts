@@ -58,6 +58,18 @@ describe('lookAgainIn', () => {
     expect(lookAgainIn(value(), now)).toBe(false)
     expect(lookAgainIn(undefined, now)).toBe(false)
   })
+  it.each(['notAttached', 'enabled', 'answered'] as const)('follows whatever holds the lock of one that is %s, until it lets go', (state) => {
+    const held = (runStartedAt: string | null) => lookAgainIn(value({ gone, readyAt: '2026-12-24T09:00:00Z', publications: [item({ state, runStartedAt })] }), now)
+    expect(held('2026-12-24T09:59:00Z')).toBe(5000)
+    expect(held('2026-12-24T09:50:01Z')).toBe(5000)
+    expect(held('2026-12-24T09:50:00Z')).toBe(60_000)
+    expect(held(null)).toBe(false)
+  })
+  it('doesn’t wait for a run that was cut off, because only an operator ends that', () => {
+    const cutOff = item({ state: 'interrupted', runStartedAt: '2026-12-24T09:59:00Z' })
+    expect(lookAgainIn(value({ publications: [cutOff] }), now)).toBe(false)
+    expect(lookAgainIn(value({ publications: [cutOff, item({ state: 'notAttached', runStartedAt: '2026-12-24T09:00:00Z' })] }), now)).toBe(60_000)
+  })
 })
 
 it('names a few people and counts the rest', () => {
