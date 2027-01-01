@@ -15,6 +15,7 @@ from dataclasses import replace
 from functools import partial
 
 import pytest
+from apim_double import APIM_PRINCIPAL_ID
 from mosaic_api.billing_pricing import AnthropicBillingSignIn
 from mosaic_api.domain import ModelEndpointUpdate, PublicationUpdate, PublishRunStatus
 from mosaic_api.errors import ConflictError
@@ -32,15 +33,25 @@ WHY = (
     "The billing connection Claude signs in with this rule, which can manage the whole Anthropic "
     "organization. A gateway must never have it."
 )
-REFUSED = f"{WHY} Register another endpoint with a rule of its own."
-# A published model keeps its endpoint, so another one is no way out.
+FREE_THE_RULE = (
+    "give every billing connection that uses this rule another one or delete it, take the "
+    "org:admin scope off this rule in the Claude Console"
+)
+# A publication keeps its endpoint from the start, so another one needs a publication of its own.
+REFUSED = (
+    f"{WHY} To publish this model, make a new publication from an endpoint with a rule of its own, "
+    f"because this one keeps its endpoint. Or {FREE_THE_RULE}, then review this one again."
+)
+SETTINGS_REFUSED = (
+    f"{WHY} To change this endpoint's Anthropic settings, {FREE_THE_RULE}, then try again. If a "
+    "model from this endpoint is published, unpublish it to cut all access to it at once."
+)
 WAYS_OUT = (
     " This model is already published, so no change to it can be applied, not even one that takes "
-    "someone's access away. To cut all access at once, unpublish the model. To keep it, give every "
-    "billing connection that uses this rule another one or delete it, take the org:admin scope off "
-    "this rule in the Claude Console, then apply again. The gateway can use a token it already has "
-    "until that expires, up to 24 hours later. Applying doesn't change that, so there's no reason "
-    "to wait before you apply."
+    f"someone's access away. To cut all access at once, unpublish the model. To keep it, "
+    f"{FREE_THE_RULE}, then apply again. The gateway can use a token it already has until that "
+    "expires, up to 24 hours later. Applying doesn't change that, so there's no reason to wait "
+    "before you apply."
 )
 
 
@@ -102,6 +113,29 @@ async def test_a_review_refuses_the_rule_billing_uses(
     await _share(world)
     assert await _refused(lambda: harness.service.plan(ACTOR, publication_id)) == REFUSED
     assert harness.apim.written == {}
+
+
+@pytest.mark.parametrize("way_out", ["another endpoint", "another rule", "delete"])
+async def test_a_model_that_is_not_published_yet_has_its_ways_out(
+    world: World, monkeypatch: pytest.MonkeyPatch, way_out: str
+) -> None:
+    _prove(monkeypatch)
+    harness, publication_id = await _publisher(world)
+    connection_id = await _share(world)
+    review = partial(harness.service.plan, ACTOR, publication_id)
+    assert await _refused(review) == REFUSED
+    if way_out == "another endpoint":
+        own = _federation((harness.gateway_id, APIM_PRINCIPAL_ID), ruleId="fdrl_01ItsOwn")
+        second = await harness.world.service.register(ACTOR, _create(own, name="Second"))
+        # The endpoint alone changes nothing for this one. A new publication is what works.
+        assert await _refused(review) == REFUSED
+        publication_id = await harness.publish(SONNET, model_endpoint_id=second.id)
+    elif way_out == "another rule":
+        _move(world, connection_id, SIGN_IN)
+    else:
+        await world.billing.delete(ACTOR, connection_id)
+    run = await harness.apply(publication_id)
+    assert run.status == PublishRunStatus.SUCCEEDED, run.errors
 
 
 @pytest.mark.parametrize("stale", [False, True])
@@ -217,21 +251,29 @@ async def test_every_connection_with_the_rule_is_named_and_has_to_go(
     assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
 
 
-async def test_a_saved_endpoint_needs_another_one_and_a_new_one_another_rule(
+async def test_a_saved_endpoint_needs_its_rule_freed_and_a_new_one_another_rule(
     world: World,
 ) -> None:
     harness, _ = await _publisher(world)
     endpoints = harness.world.service
     endpoints._billing_rule_users = partial(billing_connections_with_rule, world.repository)
-    await _share(world)
-    change = ModelEndpointUpdate.model_validate({"anthropic": {"usProcessingOnly": True}})
-    # Its rule can't change, so another endpoint has to have the other rule.
-    update = partial(endpoints.update, ACTOR, harness.endpoint_id, change)
-    assert await _refused(update) == REFUSED
+    connection_id = await _share(world)
+    changes = [
+        ModelEndpointUpdate.model_validate({"anthropic": change})
+        for change in ({"usProcessingOnly": True}, {"gateways": []})
+    ]
+    # Its rule can't change, and another endpoint wouldn't change this one.
+    for change in changes:
+        update = partial(endpoints.update, ACTOR, harness.endpoint_id, change)
+        assert await _refused(update) == SETTINGS_REFUSED
     new = _create(_federation(ruleId=SHARED.rule_id), name="Second")
     said = await _refused(lambda: endpoints.register(ACTOR, new))
-    assert said.startswith(REFUSED.partition(" Register")[0])
-    assert said.endswith(" Create a rule for this endpoint.")
+    assert said == f"{WHY} Create a rule for this endpoint."
+    _move(world, connection_id, SIGN_IN)
+    for change in changes:
+        saved = await endpoints.update(ACTOR, harness.endpoint_id, change)
+    assert saved.anthropic is not None and saved.anthropic.us_processing_only
+    assert saved.anthropic.federation is not None and not saved.anthropic.federation.gateways
 
 
 def test_the_api_gives_publishing_the_same_look_at_billings_rules() -> None:

@@ -326,6 +326,10 @@ file. Nothing is published until you publish it.
      whether you did. If you don't, the gateway can still get a token that manages your organization.
   3. Apply again. There's no reason to wait until the gateway's current token runs out, because applying neither ends
      that token nor makes it last longer.
+- **Steps 1 and 2 also free a model that isn't published yet, and the endpoint's Anthropic settings.** After them, review
+  the model or change the settings again. For the model, you can instead make a new publication from
+  [an endpoint with a rule of its own](model-endpoints.md#sign-in-to-anthropic-without-a-key). Registering that endpoint
+  isn't enough by itself, because a publication keeps the endpoint it was made with.
 - **Those refusals don't stop the gateways.** A published gateway signs in to Anthropic by itself, without asking MOSAIC.
   If the rule lets it in too, it can get a token that manages your whole Anthropic organization. In the Claude Console,
   do one of these:

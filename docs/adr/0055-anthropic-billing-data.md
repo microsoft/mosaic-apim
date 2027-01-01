@@ -185,8 +185,11 @@ as the script, with the same code, and the file they make goes through the same 
     ([ADR 0043](0043-token-exchange-for-other-clouds.md#anthropic)). So the refusal names the ways out. Unpublishing cuts
     all access at once, and never looks at the rule. To keep the model, every connection with the rule gets another one
     or is deleted, and the rule loses the `org:admin` scope. MOSAIC can't check that last step: once billing has left a
-    rule, nothing in MOSAIC's records says what it can do. A different endpoint is only a way out for a model that isn't
-    published yet, because a publication keeps its endpoint.
+    rule, nothing in MOSAIC's records says what it can do.
+  - The same two steps let the review of a model that isn't published yet go on, and let an endpoint's Anthropic settings
+    change again. A different endpoint doesn't free either one: a publication keeps the endpoint it was made with, from
+    before it's published. So for a model that isn't published yet, the refusal also offers a new publication from an
+    endpoint with a rule of its own.
   - A token that a gateway already has can outlive all of this, for 24 hours at most.
     [Anthropic's reference](https://platform.claude.com/docs/en/api/organization/federation/rules/archive) says that
     archiving a rule doesn't end its tokens. It doesn't say what changing one does, so MOSAIC expects the same. The

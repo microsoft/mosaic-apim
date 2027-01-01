@@ -176,8 +176,8 @@ from mosaic_api.repositories import (
     ModelEndpointRepository,
 )
 from mosaic_api.services.anthropic_rules import (
+    FREE_THE_RULE,
     NEEDS_A_RULE,
-    NEEDS_AN_ENDPOINT,
     BillingRuleUsers,
     Saving,
     refuse_billing_rule,
@@ -222,6 +222,11 @@ UNEXPECTED_LIST_FAILURE = "The request failed unexpectedly; the API log has the 
 PARTIAL_SCAN_MESSAGE = (
     "MOSAIC can read only some resources in this subscription, so any Azure AI resources it "
     "cannot read are not suggested here. Endpoints can still be registered by resource ID."
+)
+# Another endpoint is no way out: it doesn't change this one, or move what's published from it.
+_FREE_TO_CHANGE = (
+    f"To change this endpoint's Anthropic settings, {FREE_THE_RULE}, then try again. If a model "
+    "from this endpoint is published, unpublish it to cut all access to it at once."
 )
 _HOST_CONTEXT = AzureResourceContext()
 
@@ -1645,7 +1650,7 @@ class ModelEndpointService:
             settings = updated_settings(endpoint.anthropic, request.anthropic)
             if settings is not None and settings.federation is not None:
                 await self._refuse_billing_rule(
-                    endpoint.tenant_id, settings.federation, NEEDS_AN_ENDPOINT
+                    endpoint.tenant_id, settings.federation, _FREE_TO_CHANGE
                 )
             changes["anthropic"] = settings
             if request.anthropic is not None and request.anthropic.gateways is not None:

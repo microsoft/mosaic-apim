@@ -25,9 +25,14 @@ RULE_BUSY = "MOSAIC is saving another Anthropic sign-in rule. Try again in a mom
 Saving = Callable[[], AbstractAsyncContextManager[None]]
 # The names of a tenant's billing connections that sign in with a rule.
 BillingRuleUsers = Callable[[str, str], Awaitable[list[str]]]
-# What to do about it, before an endpoint is saved and after. A saved one keeps its rule.
+# What to do about it before an endpoint is saved, and the part that's the same ever after: a saved
+# endpoint keeps its rule. The scope has to go too. MOSAIC can't read a rule, so it can't tell that
+# billing's old one still manages the organization.
 NEEDS_A_RULE = "Create a rule for this endpoint."
-NEEDS_AN_ENDPOINT = "Register another endpoint with a rule of its own."
+FREE_THE_RULE = (
+    "give every billing connection that uses this rule another one or delete it, take the "
+    "org:admin scope off this rule in the Claude Console"
+)
 
 
 @asynccontextmanager

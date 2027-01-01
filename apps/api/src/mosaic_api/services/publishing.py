@@ -163,7 +163,7 @@ from mosaic_api.repositories import (
     ModelEndpointRepository,
 )
 from mosaic_api.services.anthropic_rules import (
-    NEEDS_AN_ENDPOINT,
+    FREE_THE_RULE,
     BillingRuleUsers,
     refuse_billing_rule,
 )
@@ -401,16 +401,20 @@ _OPENAI_FIELD_LABELS = {
 }
 
 
-# The scope has to go too. MOSAIC can't read a rule, so it can't tell that billing's old one still
-# manages the organization. An Apply keeps the key the gateway's token is cached under, so it
-# neither drops the token nor renews it.
-_WAYS_OUT = (
+# What to do about a rule that billing signs in with. A publication keeps its endpoint from the
+# start, so another endpoint needs a publication of its own.
+_DRAFT_WAYS_OUT = (
+    "To publish this model, make a new publication from an endpoint with a rule of its own, "
+    f"because this one keeps its endpoint. Or {FREE_THE_RULE}, then review this one again."
+)
+# An Apply keeps the key the gateway's token is cached under, so it neither drops the token nor
+# renews it.
+_PUBLISHED_WAYS_OUT = (
     "This model is already published, so no change to it can be applied, not even one that takes "
-    "someone's access away. To cut all access at once, unpublish the model. To keep it, give every "
-    "billing connection that uses this rule another one or delete it, take the org:admin scope off "
-    "this rule in the Claude Console, then apply again. The gateway can use a token it already has "
-    f"until that expires, up to {anthropic_federation.LONGEST_TOKEN_SECONDS // 3600} hours later. "
-    "Applying doesn't change that, so there's no reason to wait before you apply."
+    "someone's access away. To cut all access at once, unpublish the model. To keep it, "
+    f"{FREE_THE_RULE}, then apply again. The gateway can use a token it already has until that "
+    f"expires, up to {anthropic_federation.LONGEST_TOKEN_SECONDS // 3600} hours later. Applying "
+    "doesn't change that, so there's no reason to wait before you apply."
 )
 
 
@@ -1084,8 +1088,7 @@ class PublishingService:
             self._billing_rule_users,
             endpoint.tenant_id,
             federation.rule_id,
-            # A publication keeps its endpoint, so another one is no way out.
-            instead=_WAYS_OUT if published else NEEDS_AN_ENDPOINT,
+            instead=_PUBLISHED_WAYS_OUT if published else _DRAFT_WAYS_OUT,
             publicationId=publication.id,
             modelEndpointId=endpoint.id,
         )
