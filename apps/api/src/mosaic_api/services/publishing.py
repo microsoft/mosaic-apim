@@ -402,19 +402,25 @@ _OPENAI_FIELD_LABELS = {
 
 
 # What to do about a rule that billing signs in with. A publication keeps its endpoint from the
-# start, so another endpoint needs a publication of its own.
+# start, so another endpoint needs a publication of its own. This is also said once a model has been
+# unpublished. The gateway keeps its token by sign-in settings, not by model, so any model that's
+# published from this endpoint again would use the old one. Nothing is held back by waiting then.
+_LONGEST_TOKEN_HOURS = anthropic_federation.LONGEST_TOKEN_SECONDS // 3600
 _DRAFT_WAYS_OUT = (
     "To publish this model, make a new publication from an endpoint with a rule of its own, "
-    f"because this one keeps its endpoint. Or {FREE_THE_RULE}, then review this one again."
+    f"because this one keeps its endpoint. Or {FREE_THE_RULE} review this one again. But if a "
+    "model was published from this endpoint before, the gateway may still have a token from this "
+    "rule. In that case, use the other endpoint, or don't apply until that token has run out, "
+    f"up to {_LONGEST_TOKEN_HOURS} hours after you take the scope off."
 )
 # An Apply keeps the key the gateway's token is cached under, so it neither drops the token nor
 # renews it.
 _PUBLISHED_WAYS_OUT = (
     "This model is already published, so no change to it can be applied, not even one that takes "
     "someone's access away. To cut all access at once, unpublish the model. To keep it, "
-    f"{FREE_THE_RULE}, then apply again. The gateway can use a token it already has until that "
-    f"expires, up to {anthropic_federation.LONGEST_TOKEN_SECONDS // 3600} hours later. Applying "
-    "doesn't change that, so there's no reason to wait before you apply."
+    f"{FREE_THE_RULE} apply again. The gateway can use a token it already has until that "
+    f"expires, up to {_LONGEST_TOKEN_HOURS} hours later. Applying doesn't change that, so there's "
+    "no reason to wait before you apply."
 )
 
 
