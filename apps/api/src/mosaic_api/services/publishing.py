@@ -219,6 +219,7 @@ from mosaic_api.services.model_access import (
     safe_access_snapshot,
     save_new_run,
     save_release,
+    take_lock,
     taken_for_a_run,
 )
 from mosaic_api.services.policy_capabilities import (
@@ -2933,7 +2934,7 @@ class PublishingService:
         """Run a reviewed plan. ``authorize`` may still refuse once every check has passed."""
 
         owner = new_id("publishrun")
-        await self._repository.acquire_publication_lock(actor.tenant_id, target_id, owner)
+        await take_lock(self._repository, actor.tenant_id, target_id, owner)
         self._active.add(target_id)
         try:
             return await self._apply_locked(actor, target_id, plan_id, owner, authorize)
@@ -3113,7 +3114,7 @@ class PublishingService:
                 details={"id": target_id, "reason": "planRequired"},
             )
         owner = new_id("publishrun")
-        await self._repository.acquire_publication_lock(actor.tenant_id, target_id, owner)
+        await take_lock(self._repository, actor.tenant_id, target_id, owner)
         self._active.add(target_id)
         try:
             return await self._unpublish_locked(actor, target_id, plan_id, owner)
