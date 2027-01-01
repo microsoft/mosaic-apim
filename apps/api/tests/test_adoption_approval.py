@@ -212,11 +212,28 @@ async def test_a_tightened_bound_stops_an_approval_until_it_is_loosened(bench: B
     assert (await approve(bench, checked)).status == "added"
 
 
-async def test_a_limit_to_copy_that_comes_back_unblocks_what_waited_for_it(bench: Bench) -> None:
+async def test_what_had_nothing_to_copy_is_blocked_until_a_limit_comes_back(
+    bench: Bench,
+) -> None:
     source = EntitlementResource(kind="modelApi", id=bench.model_id)
     add = await held_in(bench, CENTER, limits={"kind": "copy", "resource": source.model_dump()})
     assert (add.status, add.person, add.pool) == ("blocked", None, None)
     assert "nothingToCopy" in {item.code for item in add.checks}
+    # Nothing was restored, so the reason is the same.
+    still = await bench.review.check(ACTOR, add.id)
+    assert (still.status, still.pool, still.checks) == ("blocked", None, add.checks)
+    # What comes back has to fit the bounds, like any other limit.
+    await bench.switch(True, max_pooled_monthly_tokens=800)
+    much = PooledQuota(monthly_tokens=900)
+    await bench.change_center(limits=[CostCenterLimit(resource=source, pool=much)])
+    high = await bench.review.check(ACTOR, add.id)
+    assert (high.status, high.pool) == ("blocked", much)
+    assert [item.code for item in high.checks if item.result == "block"] == ["limitTooHigh"]
+
+
+async def test_a_limit_that_came_back_is_the_one_that_is_shown_and_added(bench: Bench) -> None:
+    source = EntitlementResource(kind="modelApi", id=bench.model_id)
+    add = await held_in(bench, CENTER, limits={"kind": "copy", "resource": source.model_dump()})
     first, later = PooledQuota(monthly_tokens=700), PooledQuota(monthly_tokens=900)
     await bench.change_center(limits=[CostCenterLimit(resource=source, pool=first)])
     checked = await bench.review.check(ACTOR, add.id)
