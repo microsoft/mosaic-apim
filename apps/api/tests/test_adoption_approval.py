@@ -6,7 +6,13 @@ from dataclasses import replace
 from typing import Any, cast
 
 import pytest
-from mosaic_api.cost_centers import CostCenter, CostCenterLimit, PersonLimits, PooledQuota
+from mosaic_api.cost_centers import (
+    CostCenter,
+    CostCenterLimit,
+    CostCenterLimitsUpdate,
+    PersonLimits,
+    PooledQuota,
+)
 from mosaic_api.domain import EntitlementResource
 from mosaic_api.errors import ConflictError, UpstreamError
 from mosaic_api.model_adoption import Adoption, AdoptionApproval, AdoptionDismissal
@@ -366,6 +372,35 @@ async def test_an_edit_during_the_approval_is_kept(bench: Bench) -> None:
     assert calls == [2] and after.description == "Edited meanwhile"
     assert after.access_mode_for(add.resource) == "requestOnly"
     assert len(bench.center_audits()) == 1
+
+
+async def test_limits_saved_during_an_approval_do_not_take_its_limit_away(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A limits save writes the whole list, so it has to be the list it was checked against."""
+
+    other = EntitlementResource(kind="modelApi", id=bench.model_id)
+    add = await held(bench)
+    service = bench.cost_centers._entitlements
+    checks = service.require_resource_limit_policies
+    approved = False
+
+    async def approved_meanwhile(*args: Any) -> None:
+        nonlocal approved
+        if not approved:
+            approved = True
+            await approve(bench, add)
+        await checks(*args)
+
+    monkeypatch.setattr(service, "require_resource_limit_policies", approved_meanwhile)
+    mine = CostCenterLimitsUpdate(
+        limits=[CostCenterLimit(resource=other, pool=PooledQuota(monthly_tokens=50))]
+    )
+    with pytest.raises(ConflictError, match="changed; reload it"):
+        await bench.cost_centers.set_limits(ACTOR, CENTER, mine)
+    after = await center(bench)
+    assert [item.resource for item in after.limits] == [add.resource]
+    assert after.access_mode_for(add.resource) == "requestOnly"
 
 
 async def test_an_edit_that_adds_the_model_wins(bench: Bench) -> None:

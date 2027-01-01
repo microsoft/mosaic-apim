@@ -625,10 +625,9 @@ class CostCenterService:
     async def set_limits(
         self, actor: Actor, cost_center_id: str, request: CostCenterLimitsUpdate
     ) -> CostCenterManagementView:
-        book = await self.book(actor.tenant_id)
-        before = book.get(cost_center_id)
-        if before is None:
-            raise NotFoundError("Cost center was not found", details={"id": cost_center_id})
+        # Read once. The save replaces this version only, so a limit that someone else adds while
+        # these are checked, such as an approved model's, isn't lost.
+        before = await self._stored(actor, cost_center_id)
         previous = {exact_resource_key(limit.resource): limit for limit in before.limits}
         for index, limit in enumerate(request.limits):
             await require_limit_target(self._gateways, actor.tenant_id, limit.resource)
@@ -652,8 +651,7 @@ class CostCenterService:
                 actor, limit.resource,
                 changed_limit_policies(before_requirements, after_requirements),
             )
-        current = await self._stored(actor, cost_center_id)
-        updated = current.model_copy(
+        updated = before.model_copy(
             update={"limits": request.limits, "updated_at": utc_now()}, deep=True
         )
         await self._repository.save_cost_center(
