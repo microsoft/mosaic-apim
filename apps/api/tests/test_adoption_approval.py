@@ -11,9 +11,12 @@ from mosaic_api.cost_centers import (
     CostCenterLimit,
     CostCenterLimitsUpdate,
     CostCenterResourceAccess,
+    CostCenterUpdate,
     PersonLimits,
     PooledQuota,
     exact_resource_key,
+    limits_version,
+    resource_access_version,
 )
 from mosaic_api.domain import EntitlementResource, ModelAccessSettings, Publication
 from mosaic_api.errors import ConflictError, UpstreamError
@@ -437,6 +440,31 @@ async def test_limits_saved_during_an_approval_do_not_take_its_limit_away(
     assert after.access_mode_for(add.resource) == "requestOnly"
 
 
+async def test_a_page_opened_before_an_approval_cannot_undo_it(bench: Bench) -> None:
+    add = await held(bench)
+    opened = await center(bench)
+    await approve(bench, add)
+    approved = await center(bench)
+    with pytest.raises(ConflictError) as limits:
+        await bench.cost_centers.set_limits(
+            ACTOR,
+            CENTER,
+            CostCenterLimitsUpdate(limits=[], expected_version=limits_version(opened)),
+        )
+    with pytest.raises(ConflictError) as access:
+        await bench.cost_centers.update_cost_center(
+            ACTOR,
+            CENTER,
+            CostCenterUpdate(
+                resource_access=[], expected_resource_access_version=resource_access_version(opened)
+            ),
+        )
+    assert [item.value.details["reason"] for item in (limits, access)] == [
+        "limitsChanged", "resourceAccessChanged",
+    ]
+    assert await center(bench) == approved
+
+
 async def test_an_edit_that_adds_the_model_wins(bench: Bench) -> None:
     add = await held(bench)
     mine = CostCenterLimit(resource=add.resource, pool=PooledQuota(monthly_calls=5))
@@ -737,6 +765,29 @@ async def test_a_grant_left_on_after_its_access_was_taken_away_is_turned_off(ben
     assert not grant.enabled
 
 
+async def test_access_that_is_taken_away_while_its_grant_is_made_is_not_done(bench: Bench) -> None:
+    """The edit's own sync failed, so the grant is still on, and someone has to turn it off."""
+
+    add = await automatic(bench)
+    sync = await without_a_grant(bench, add)
+
+    async def taken_away(*args: Any) -> Any:
+        found = await sync(*args)
+        await request_only(bench, add)
+        return found
+
+    bench.grants.sync_cost_center_access = taken_away  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is False
+    [grant] = await grants(bench)
+    assert grant.enabled
+    bench.grants.sync_cost_center_access = sync  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is None
+    [grant] = await grants(bench)
+    assert not grant.enabled
+
+
 async def test_access_that_is_given_back_meanwhile_is_still_to_come(bench: Bench) -> None:
     add = await automatic(bench)
     sync = await without_a_grant(bench, add)
@@ -964,6 +1015,44 @@ async def test_slow_grants_leave_time_for_new_models(
         await bench.worker.run()
     # Nothing is started after 100 seconds. The one that was under way then was finished.
     assert len(tried) == 2 and len(await bench.events()) == 1
+
+
+async def test_a_cost_center_that_used_up_a_run_goes_last_in_the_next(bench: Bench) -> None:
+    """The scheduler stops a run that takes too long, and then nothing after that is noted."""
+
+    await waiting_centers(bench, 2)
+    sync, tried = bench.grants.sync_cost_center_access, list[str]()
+
+    async def hangs(actor: Any, center_id: str) -> Any:
+        tried.append(center_id)
+        if center_id == "center-00":
+            await asyncio.Event().wait()
+        return await sync(actor, center_id)
+
+    bench.grants.sync_cost_center_access = hangs  # type: ignore[method-assign]
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await bench.worker.run()
+    assert tried == ["center-00", "center-01", "center-00"]
+
+
+async def test_a_sync_is_never_cut_short_by_the_worker(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It holds a publication's lock, which never expires. Cut short, it could leave it behind."""
+
+    await waiting_centers(bench, 1)
+    monkeypatch.setattr(adoption_worker, "GRANTS_WITHIN_SECONDS", 0.05)
+    sync = bench.grants.sync_cost_center_access
+
+    async def slow(*args: Any) -> Any:
+        await asyncio.sleep(0.2)
+        return await sync(*args)
+
+    bench.grants.sync_cost_center_access = slow  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert [item.access_synced for item in await bench.adds()] == [True]
 
 
 async def test_the_list_of_what_waits_starts_with_the_oldest(bench: Bench) -> None:

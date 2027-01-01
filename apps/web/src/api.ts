@@ -359,7 +359,7 @@ export interface MosaicApi extends AdminApi, OnboardingApi {
   getCostCenterDirectoryOperation(costCenterId: string, operationId: string): Promise<CostCenterDirectoryOperationView>
   retryCostCenterDirectoryOperation(costCenterId: string, operationId: string): Promise<CostCenterDirectoryOperationView>
   recoverCostCenterDirectoryOperation(costCenterId: string, operationId: string): Promise<CostCenterDirectoryOperationView>
-  updateCostCenterLimits(costCenterId: string, limits: CostCenterLimit[]): Promise<CostCenter>
+  updateCostCenterLimits(costCenterId: string, limits: CostCenterLimit[], expectedVersion?: string | null): Promise<CostCenter>
   recheckCostCenter(costCenterId: string): Promise<CostCenter>
   getCostCenterSettings(): Promise<CostCenterSettings>
   /** The organization's colors as every signed-in person's app reads them. */
@@ -1105,10 +1105,10 @@ export function useMosaicApi(): MosaicApi {
         request<CostCenterDirectoryOperationView>(`/api/v1/cost-centers/${encodeURIComponent(id)}/directory-operations/${encodeURIComponent(operationId)}/retry`, { method: 'POST' }),
       recoverCostCenterDirectoryOperation: (id, operationId) =>
         request<CostCenterDirectoryOperationView>(`/api/v1/cost-centers/${encodeURIComponent(id)}/directory-operations/${encodeURIComponent(operationId)}/recover`, { method: 'POST' }),
-      updateCostCenterLimits: (id, limits) =>
+      updateCostCenterLimits: (id, limits, expectedVersion) =>
         request<CostCenter>(`/api/v1/cost-centers/${encodeURIComponent(id)}/limits`, {
           method: 'PUT',
-          body: { limits },
+          body: { limits, ...(expectedVersion ? { expectedVersion } : {}) },
         }),
       recheckCostCenter: (id) =>
         request<CostCenter>(`/api/v1/cost-centers/${encodeURIComponent(id)}/recheck`, {

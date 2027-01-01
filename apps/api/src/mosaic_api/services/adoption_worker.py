@@ -116,9 +116,9 @@ class AdoptionWorker:
         self._clock = clock
         # Models that failed when they were last looked at. Others go before them.
         self._failed: set[str] = set()
-        # Cost centers whose grants failed, each with a number that grows with every failure.
+        # Cost centers whose last try failed or never ended. Their numbers grow with every try.
         self._no_grant: dict[str, int] = {}
-        self._failures = 0
+        self._tries = 0
 
     async def run(self) -> None:
         """Finish what was approved, then look at new models. One failure doesn't stop the rest."""
@@ -161,6 +161,10 @@ class AdoptionWorker:
         for center_id in sorted(waiting, key=lambda item: self._no_grant.get(item, 0)):
             if tried == CENTERS_A_RUN or monotonic() - started >= GRANTS_WITHIN_SECONDS:
                 break
+            # Before the try, so it also goes last if it uses up the run and the scheduler stops it.
+            # It isn't cut short here: a sync holds locks that never expire.
+            self._tries += 1
+            self._no_grant[center_id] = self._tries
             try:
                 tried += await self._review.finish_access(
                     self._actor, waiting[center_id], records
@@ -169,8 +173,6 @@ class AdoptionWorker:
             except Exception as error:
                 tried += 1
                 failed += 1
-                self._failures += 1
-                self._no_grant[center_id] = self._failures
                 logger.warning(
                     "model_adoption_access_not_finished",
                     cost_center_id=center_id,

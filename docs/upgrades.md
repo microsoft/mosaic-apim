@@ -754,6 +754,11 @@ switch stays on in the store:
 - An approved model with Automatic access may still have `accessSynced` as `false`. Then its group has no grant yet. Save
   that cost center's access by hand on the older API, or wait for the next upgrade.
 
+The console says which version of a cost center's limits or access a save started from. An API from before that refuses
+such a save with a `422`, and saves nothing. So after you go back, anyone who still has a cost center open from the newer
+version has to reload the page. Scripts that send `expectedVersion` or `expectedResourceAccessVersion` have to leave it
+out.
+
 Earlier internal-managed-group cost centers have an explicit
 [old-MVP reconfiguration boundary](development.md#cost-center-development-and-old-mvp-data), not a
 production migration or silent member copy. An old image cannot undo real Entra membership edits
