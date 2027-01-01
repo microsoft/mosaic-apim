@@ -33,23 +33,28 @@ WHY = (
     "The billing connection Claude signs in with this rule, which can manage the whole Anthropic "
     "organization. A gateway must never have it."
 )
+# The scope goes first. Once billing has left the rule, MOSAIC sees nothing wrong with it.
 FREE_THE_RULE = (
-    "give every billing connection that uses this rule another one or delete it, take the "
-    "org:admin scope off this rule in the Claude Console"
+    "first take the org:admin scope off this rule in the Claude Console, and only then give every "
+    "billing connection that uses it another rule or delete the connection. Billing loses nothing "
+    "by that order, because it already can't use a rule that an endpoint has. After both steps,"
 )
 # A publication keeps its endpoint from the start, so another one needs a publication of its own.
 REFUSED = (
     f"{WHY} To publish this model, make a new publication from an endpoint with a rule of its own, "
-    f"because this one keeps its endpoint. Or {FREE_THE_RULE}, then review this one again."
+    f"because this one keeps its endpoint. Or {FREE_THE_RULE} review this one again. But if a "
+    "model was published with this rule before, from this endpoint or another, the gateway may "
+    "still have a token from this rule. In that case, use an endpoint with a rule of its own, or "
+    "don't apply until that token has run out, up to 24 hours after you take the scope off."
 )
 SETTINGS_REFUSED = (
-    f"{WHY} To change this endpoint's Anthropic settings, {FREE_THE_RULE}, then try again. If a "
-    "model from this endpoint is published, unpublish it to cut all access to it at once."
+    f"{WHY} To change this endpoint's Anthropic settings, {FREE_THE_RULE} try again. If a model "
+    "from this endpoint is published, unpublish it to cut all access to it at once."
 )
 WAYS_OUT = (
     " This model is already published, so no change to it can be applied, not even one that takes "
     f"someone's access away. To cut all access at once, unpublish the model. To keep it, "
-    f"{FREE_THE_RULE}, then apply again. The gateway can use a token it already has until that "
+    f"{FREE_THE_RULE} apply again. The gateway can use a token it already has until that "
     "expires, up to 24 hours later. Applying doesn't change that, so there's no reason to wait "
     "before you apply."
 )
@@ -222,6 +227,11 @@ async def test_a_published_model_that_came_to_share_the_rule_has_its_ways_out(
         assert not publication.may_own_gateway_state()
         # It's a draft again, so what's said about a published model is gone.
         assert await _refused(lambda: service.plan(ACTOR, publication_id)) == REFUSED
+        # Why it says to wait now: published again, the gateway looks for the same old token.
+        await world.billing.delete(ACTOR, connection_id)
+        harness.apim.written.clear()
+        assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+        assert _token_keys(harness) == kept_under and len(kept_under) == 1
         return
     if way_out == "delete":
         await world.billing.delete(ACTOR, connection_id)
@@ -230,6 +240,30 @@ async def test_a_published_model_that_came_to_share_the_rule_has_its_ways_out(
     assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
     # Why there's no reason to wait before applying: the old token is found as before.
     assert _token_keys(harness) == kept_under and len(kept_under) == 1
+
+
+async def test_endpoints_with_the_same_sign_in_settings_share_the_gateways_token(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Why the wait is for the rule, also for an endpoint that nothing was published from."""
+
+    _prove(monkeypatch)
+    harness, publication_id = await _publisher(world)
+
+    async def key_of(publication_id: str) -> str:
+        harness.apim.written.clear()
+        assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+        [key] = _token_keys(harness)
+        return key
+
+    async def key_from(name: str, **overrides: object) -> str:
+        settings = _federation((harness.gateway_id, APIM_PRINCIPAL_ID), **overrides)
+        endpoint = await harness.world.service.register(ACTOR, _create(settings, name=name))
+        return await key_of(await harness.publish(SONNET, model_endpoint_id=endpoint.id))
+
+    first = await key_of(publication_id)
+    assert await key_from("Same settings") == first
+    assert await key_from("Its own rule", ruleId="fdrl_01ItsOwn") != first
 
 
 async def test_every_connection_with_the_rule_is_named_and_has_to_go(

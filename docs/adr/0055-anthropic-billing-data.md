@@ -183,9 +183,11 @@ as the script, with the same code, and the file they make goes through the same 
   - The price is that every later change to a published model waits while its rule is shared, also one that takes
     someone's access away. An unticked gateway already has the same effect
     ([ADR 0043](0043-token-exchange-for-other-clouds.md#anthropic)). So the refusal names the ways out. Unpublishing cuts
-    all access at once, and never looks at the rule. To keep the model, every connection with the rule gets another one
-    or is deleted, and the rule loses the `org:admin` scope. MOSAIC can't check that last step: once billing has left a
-    rule, nothing in MOSAIC's records says what it can do.
+    all access at once, and never looks at the rule. To keep the model, the rule loses the `org:admin` scope, and only
+    then every connection with the rule gets another one or is deleted.
+  - The scope goes first because MOSAIC can't check that step. Once billing has left a rule, nothing in MOSAIC's records
+    says what it can do, and someone else could apply while it still manages the organization. Billing loses nothing by
+    that order, because it's already refused a rule that an endpoint has. Billing's own refusal gives the same order.
   - The same two steps let the review of a model that isn't published yet go on, and let an endpoint's Anthropic settings
     change again. A different endpoint doesn't free either one: a publication keeps the endpoint it was made with, from
     before it's published. So for a model that isn't published yet, the refusal also offers a new publication from an
@@ -196,6 +198,11 @@ as the script, with the same code, and the file they make goes through the same 
     refusal says so, and that there's no reason to wait before applying: an Apply keeps the key the token is cached
     under, so it neither ends the token nor renews it. Waiting would only hold back a change that takes someone's access
     away.
+  - For a model that isn't published, waiting does matter. That key comes from the sign-in settings, and not from the
+    model or the endpoint. So if a model was published with the same settings before, from this endpoint or another, the
+    new one would use the old token. Nothing is held back by waiting then. So that refusal says to wait until the token
+    has run out, or to use an endpoint with a rule of its own. It goes by the rule, which is a little wider than the key.
+    MOSAIC can't tell whether the gateway still has a token, so nothing enforces the wait.
   - **None of this stops a gateway that's already published.** It trades its token at Anthropic by itself, without asking
     MOSAIC. If the rule lets in both identities, the gateway can get a token that manages the organization. MOSAIC can't
     read or change the rule, so an administrator has to end that at Anthropic. Either they take only the gateways' object
