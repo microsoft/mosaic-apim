@@ -2,7 +2,9 @@
 
 from collections.abc import Collection, Sequence
 
+from mosaic_api.cost_centers import CostCenter
 from mosaic_api.domain import AuditEvent
+from mosaic_api.errors import ConflictError
 from mosaic_api.model_adoption import (
     Adoption,
     AdoptionPolicy,
@@ -15,6 +17,10 @@ from mosaic_api.model_adoption import (
 from mosaic_api.notifications import NotificationEvent
 from mosaic_api.repositories.base import LeaseFence
 from mosaic_api.repositories.cosmos import BatchOperation, CosmosRepositoryBase
+from mosaic_api.repositories.cost_center_writes import (
+    validate_audit_tenant,
+    validated_cost_center,
+)
 from mosaic_api.repositories.model_adoption import CHANGED, MAX_LISTED_ADOPTIONS
 
 
@@ -82,6 +88,38 @@ class CosmosModelAdoptionRepository(CosmosRepositoryBase):
             "modelAdoption",
             " AND c.eventId = @eventId",
             [{"name": "@eventId", "value": event_id}],
+        )
+
+    async def list_unfinished(self, tenant_id: str) -> list[Adoption]:
+        return await self._query(
+            Adoption, tenant_id, "modelAdoption", " AND c.accessSynced = false"
+        )
+
+    async def commit_add(
+        self,
+        center: CostCenter,
+        adoption: Adoption,
+        center_audit: AuditEvent,
+        audit: AuditEvent,
+        notification: NotificationEvent,
+        fence: LeaseFence,
+    ) -> None:
+        if not center.etag or not adoption.etag:
+            raise ConflictError(CHANGED)
+        center = validated_cost_center(center)
+        validate_audit_tenant(center, center_audit)
+        await self._execute_batch(
+            [
+                self._replace_operation(center),
+                self._replace_operation(adoption),
+                *(
+                    ("create", (self._document(item),))
+                    for item in (center_audit, audit, notification)
+                ),
+            ],
+            [center_audit, audit],
+            CHANGED,
+            fence=fence,
         )
 
     async def record(

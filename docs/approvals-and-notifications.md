@@ -268,6 +268,16 @@ shared admin Teams route. Personal request and usage details never fall back to 
 Email uses a usable directory-backed mailbox, not a fabricated address or guest UPN. Legacy
 explicit budget recipient addresses remain a separate, deliberately configured audience.
 
+### Notices about new models
+
+Once [noticing new models](model-adoption.md#turn-it-on) is on, administrators get these. They have no link, because held
+models have no page yet.
+
+| Notice | When |
+| --- | --- |
+| **A new model needs your review** | Cost centers' rules matched a new model. One notice for each model, with how many cost centers hold it and how many are blocked |
+| **A new model was added to a cost center** | An administrator approved it. It says when a gateway plan still has to be applied |
+
 ## Channels and functional checks
 
 **Settings** separates saved channel configuration, routing, delivery health, and AI setup.

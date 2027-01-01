@@ -1,6 +1,7 @@
 """Cost centers' rules for new models, for administrators. See ADR 0058.
 
-Rules can be saved and previewed. Nothing runs them yet, so no add waits for anyone.
+Rules can be saved and previewed. Once noticing new models is on, what they come to waits here for
+an administrator.
 """
 
 from typing import Annotated, cast
@@ -10,6 +11,7 @@ from fastapi import APIRouter, Query, Request, Response
 from mosaic_api.api import Admin, _actor
 from mosaic_api.model_adoption import (
     Adoption,
+    AdoptionApproval,
     AdoptionDismissal,
     AdoptionPolicyPreviewRequest,
     AdoptionPolicySave,
@@ -42,7 +44,10 @@ async def get_adoption_settings(request: Request, auth: Admin) -> AdoptionSettin
 async def update_adoption_settings(
     request: Request, auth: Admin, payload: AdoptionSettingsUpdate
 ) -> AdoptionSettings:
-    """Replace what any rule may do. The switches can't be turned on yet."""
+    """Replace what any rule may do, and turn noticing new models on or off.
+
+    Adding without asking, and rules written by contacts, can't be turned on yet.
+    """
 
     return await _service(request).update_settings(_actor(auth), payload)
 
@@ -63,7 +68,7 @@ async def get_adoption_policy(
 async def save_adoption_policy(
     request: Request, auth: Admin, cost_center_id: str, payload: AdoptionPolicySave
 ) -> AdoptionPolicyView:
-    """Replace one cost center's rules. Nothing runs them yet, even when they're on."""
+    """Replace one cost center's rules. They only ever cover models that are new after that."""
 
     return await _service(request).save_policy(_actor(auth), cost_center_id, payload)
 
@@ -118,10 +123,24 @@ async def check_adoption(request: Request, auth: Admin, adoption_id: str) -> Ado
     return await _review(request).check(_actor(auth), adoption_id)
 
 
+@model_adoption_router.post("/adoptions/{adoption_id}/approve")
+async def approve_adoption(
+    request: Request, auth: Admin, adoption_id: str, payload: AdoptionApproval
+) -> Adoption:
+    """Give the cost center the model, with the limits shown. Everything is checked again first.
+
+    With Automatic access, someone still applies the plan to the gateway.
+    """
+
+    return await _review(request).approve(_actor(auth), adoption_id, payload)
+
+
 @model_adoption_router.post("/adoptions/{adoption_id}/dismiss")
 async def dismiss_adoption(
-    request: Request, auth: Admin, adoption_id: str, payload: AdoptionDismissal
+    request: Request, auth: Admin, adoption_id: str, payload: AdoptionDismissal | None = None
 ) -> Adoption:
     """Decide against a held or blocked add. No cost center changes."""
 
-    return await _review(request).dismiss(_actor(auth), adoption_id, payload)
+    return await _review(request).dismiss(
+        _actor(auth), adoption_id, payload or AdoptionDismissal()
+    )

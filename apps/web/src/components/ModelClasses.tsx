@@ -362,7 +362,7 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
             <Title3 as="h2" id={headingId}>{models.length === 0 ? 'No models yet' : missing === 0 ? 'Every model has a class'
               : `${missing} of ${models.length} models ${missing === 1 ? 'has' : 'have'} no class`}</Title3>
             <Text block className={styles.muted}>
-              Cost centers&apos; rules for new models will go by class. Nothing uses a class yet, so saving here changes nobody&apos;s access.
+              Cost centers&apos; rules for new models go by class. Saving here doesn&apos;t change access anyone already has.
             </Text>
           </div>
           {models.length > 0 && <div className={styles.actions}>

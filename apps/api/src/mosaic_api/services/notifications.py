@@ -137,6 +137,11 @@ def notification_title(event: NotificationEvent) -> str:
         and event.event_type == NotificationEventType.REQUEST_PENDING_REVIEW
     ):
         return "MOSAIC: A new model needs your review"
+    if (
+        event.subject.integration == ADOPTION_INTEGRATION
+        and event.event_type == NotificationEventType.GRANT_CREATED
+    ):
+        return "MOSAIC: A new model was added to a cost center"
     if event.subject.review_kind == "costCenterMembership":
         return "MOSAIC: Cost center membership request needs your review"
     if event.subject.review_kind == "resourceAccess":

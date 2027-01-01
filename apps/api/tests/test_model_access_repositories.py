@@ -149,6 +149,9 @@ class Container:
             if (clause := f" AND c.{name} = @{name}") in rest:
                 rest = rest.replace(clause, "")
                 found = [item for item in found if item[name] == values[f"@{name}"]]
+        if (clause := " AND c.accessSynced = false") in rest:
+            rest = rest.replace(clause, "")
+            found = [item for item in found if item["accessSynced"] is False]
         if newest := re.fullmatch(
             r" ORDER BY c\.createdAt DESC OFFSET (\d+) LIMIT (\d+)", rest
         ):

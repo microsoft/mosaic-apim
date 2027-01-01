@@ -17,7 +17,7 @@ def _classes(request: Request) -> ModelClassService:
 
 @model_classes_router.get("/model-classes", response_model=ModelClassSettingsView)
 async def get_model_classes(request: Request, auth: Admin) -> ModelClassSettingsView:
-    """Every class, and the models that have one. Nothing uses a class yet."""
+    """Every class, and the models that have one. Cost centers' rules go by class."""
 
     return await _classes(request).get(_actor(auth))
 
@@ -26,6 +26,6 @@ async def get_model_classes(request: Request, auth: Admin) -> ModelClassSettings
 async def update_model_classes(
     request: Request, auth: Admin, payload: ModelClassSettingsUpdate
 ) -> ModelClassSettingsView:
-    """Replace every class and every model's class. Changes nobody's access and no gateway."""
+    """Replace every class and every model's class. Changes no access anyone has, and no gateway."""
 
     return await _classes(request).save(_actor(auth), payload)

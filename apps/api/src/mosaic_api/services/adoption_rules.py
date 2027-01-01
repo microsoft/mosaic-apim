@@ -13,6 +13,8 @@ from mosaic_api.cost_centers import (
     MAX_RESOURCE_ACCESS,
     CostCenter,
     CostCenterLimit,
+    CostCenterResourceAccess,
+    CostCenterResourceAccessMode,
     PersonLimits,
     PooledQuota,
     exact_resource_key,
@@ -28,6 +30,7 @@ from mosaic_api.model_adoption import (
     AdoptionHistoryEntry,
     AdoptionMode,
     AdoptionOutcome,
+    AdoptionPolicy,
     AdoptionRule,
     AdoptionSettings,
     AdoptionStatus,
@@ -387,6 +390,51 @@ def with_history(
             "updated_at": at,
         }
     )
+
+
+def rule_since(
+    policy: AdoptionPolicy | None, center: CostCenter, model: ModelFacts, rule: AdoptionRule
+) -> list[AdoptionCheck]:
+    """What the cost center's rules say now, if that isn't the rule the add was made from.
+
+    It never blocks a person. The add is the rule as it was, and they have to see that it changed.
+    """
+
+    if policy is None or not policy.enabled:
+        return [
+            _hold(
+                "ruleOff",
+                f"{center.name}'s rules were turned off or removed after this was proposed.",
+            )
+        ]
+    now = propose(policy.rules, center, model)
+    if isinstance(now, Proposal) and now.rule == rule:
+        return []
+    return [
+        _hold(
+            "ruleChanged",
+            f"{center.name}'s rules were changed after this was proposed, and now say something "
+            f"else about this model. This add still uses the rule {rule.name} as it was.",
+        )
+    ]
+
+
+def with_model_added(center: CostCenter, adoption: Adoption, at: datetime) -> CostCenter:
+    """The cost center with this add's access and limits, and everything it has now."""
+
+    proposal = Proposal(adoption.rule, adoption.access, adoption.person, adoption.pool)
+    limit = proposal.limit(adoption.resource)
+    if limit is None:
+        raise ValueError("An add always sets a limit")
+    changes: dict[str, object] = {"limits": [*center.limits, limit], "updated_at": at}
+    if adoption.access is not None:
+        changes["resource_access"] = [
+            *center.resource_access,
+            CostCenterResourceAccess(
+                resource=adoption.resource, mode=CostCenterResourceAccessMode(adoption.access)
+            ),
+        ]
+    return center.model_copy(update=changes)
 
 
 def with_decision(

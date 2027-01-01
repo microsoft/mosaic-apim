@@ -6,9 +6,9 @@ This guide is for administrators. A **class** is a label you give a model, such 
 what a cost center wants done with a new model of a class, such as "add new small models with our usual limits".
 
 > [!IMPORTANT]
-> **Nothing acts on classes or rules yet.** You can save them, and preview what your rules would do. No model is
-> added to a cost center, and nobody's access, no limit and no gateway changes, even when a cost center's rules are
-> on. Classes have a page. Rules don't yet, only the API.
+> **No rule adds a model by itself yet.** Once you [turn on noticing new models](#turn-it-on), MOSAIC holds each new
+> model a rule matches, and an administrator approves it. Until then, nothing acts on classes or rules. Classes have a
+> page. Rules and held models don't yet, only the API.
 > [ADR 0058](adr/0058-model-classes-and-adoption-policies.md) says what's planned.
 
 - [How classes work](#how-classes-work)
@@ -16,7 +16,8 @@ what a cost center wants done with a new model of a class, such as "add new smal
 - [Decide what rules may do](#decide-what-rules-may-do)
 - [Write a cost center's rules](#write-a-cost-centers-rules)
 - [Preview them](#preview-them)
-- [What will count as new](#what-will-count-as-new)
+- [Turn it on](#turn-it-on)
+- [Approve a held model](#approve-a-held-model)
 - [API for classes](#api-for-classes)
 - [API for rules](#api-for-rules)
 
@@ -115,9 +116,13 @@ every model is `blocked` until you fix it. Adding one by hand would be refused t
 | `blocked` | It couldn't be added, even by approving it, until the reason is fixed |
 | `nothing` | No rule covers it, or the cost center already has it |
 
-## What will count as new
+## Turn it on
 
-Noticing new models can't be turned on yet. Once it can, this is how it will work:
+Noticing new models starts off. To turn it on, send `"enabled": true` to `PUT /settings`, with your bounds. MOSAIC then
+looks every five minutes, and holds each new model for the cost centers whose rules match. Administrators get one
+notice for each model, however many cost centers hold it.
+
+Adding without asking, and rules that contacts write, can't be turned on yet.
 
 - A model is new if it was published after you last turned it on. If you turn it off and on again, the models published
   in between don't count.
@@ -127,6 +132,32 @@ Noticing new models can't be turned on yet. Once it can, this is how it will wor
 - Each new model is looked at once, with the rules that are on at that moment. One you write later doesn't reach back.
 - If a model is published within about a second of turning it on, it can be taken for old, or for new. Add it by hand,
   or dismiss it.
+
+If you turn it off, held models stay where they are. They can be dismissed, but not approved.
+
+## Approve a held model
+
+Approving gives the cost center the model, with the access and limits you were shown. In General it only sets the
+limits.
+
+1. Read the held model with `GET /adoptions/{id}`. `checks` says why it waits.
+2. If it's `blocked`, fix what it says, then send `POST /adoptions/{id}/check`. If its rule copies
+   another model's limits, this takes the ones that model has now. Once it's held, they stay as shown.
+3. Send its `digest` as `expectedDigest` to `POST /adoptions/{id}/approve`.
+4. If access is Automatic, [review and apply the plan](access.md) for the group's grant. Nobody can call the model
+   until you do. If members ask for it instead, there's nothing to apply until someone asks.
+
+MOSAIC checks everything again before it writes. If a price, the model's class or the result of a check changed since you
+looked, it adds nothing and answers `409` with `adoptionChanged`. Read the held model again, and approve it with its new
+`digest` if you still want it.
+
+**That includes the cost center's rule.** If it was changed, turned off or removed since, `checks` says so, as
+`ruleChanged` or `ruleOff`. You can still approve the model. It's added with the rule as it was when the model was new.
+
+To take a model back, remove it from the cost center as you would any other.
+
+With Automatic access, `accessSynced` is `false` until the group's grant is made. If that fails, the model is still
+added, and MOSAIC tries again every five minutes.
 
 ## API for classes
 
@@ -189,9 +220,10 @@ Routes are under `/api/v1/model-adoption` and need the administrator role.
 | `GET /adoptions` | New models that rules matched, the newest first and 500 at most. Without `status`, those that are `held` or `blocked`. `costCenterId` narrows it to one cost center. For the next 500, send `skip=500` |
 | `GET /adoptions/{id}` | One of them |
 | `POST /adoptions/{id}/check` | Decide again with today's prices, bounds and class, and save the result |
+| `POST /adoptions/{id}/approve` | Add the model to the cost center, if it's still what `expectedDigest` stands for |
 | `POST /adoptions/{id}/dismiss` | Decide against it, with an optional `note` |
 
-Nothing makes adoptions yet, so the list is empty. Checking or dismissing one never changes a cost center.
+Checking or dismissing one never changes a cost center.
 
 - **For settings**, send the `revision` you read as `expectedRevision`. It starts at `0`.
 - **For rules**, send the `version` you read as `expectedVersion`, and leave it out if the cost center has no rules yet.
@@ -230,7 +262,7 @@ Each save answers with what it saved and the version to send next.
 
 | Answer | `reason` | Meaning |
 | --- | --- | --- |
-| `409` | `notBuilt` | `enabled`, `automationEnabled` and `contactsMayWrite` in the settings can't be turned on yet |
+| `409` | `notBuilt` | `automationEnabled` and `contactsMayWrite` in the settings can't be turned on yet |
 | `409` | `adoptionSettingsChanged`, `adoptionPolicyChanged` | Someone saved since you read it. Read again, then redo your change |
 | `422` | `outsideBounds` | `problems` lists each rule and what it goes past |
 | `422` | `looserThanTenant` | A cost center's own bounds ask for more than yours allow. `fields` says which |
@@ -238,13 +270,17 @@ Each save answers with what it saved and the version to send next.
 | `422` | `ruleAccess` | A rule in General has an `access`, or one elsewhere has none |
 | `422` | `unknownClass`, `unknownCostCenter` | It names something that no longer exists |
 | `409` | `notHeld` | The adoption was already decided. `status` says how |
-| `409` | `off` | Noticing new models is off, so an adoption can't be checked. It can be dismissed |
+| `409` | `off` | Noticing new models is off, so an adoption can't be checked or approved. It can be dismissed |
 | `409` | `notPublished` | MOSAIC doesn't publish the model at the moment. The adoption stays as it was |
-| `409` | `adoptionChanged` | Someone else checked or dismissed it first. Read it again |
+| `409` | `adoptionChanged` | Someone else checked or dismissed it first, or what you'd approve has changed. Read it again |
+| `409` | `blocked` | It can't be approved until what `checks` says is fixed |
+| `409` | `superseded` | The model or the cost center is gone, or someone set the model there by hand. The adoption is closed |
+| `409` | `costCenterChanged` | Someone kept saving the cost center meanwhile. Nothing was added. Try again |
 
-If someone else is saving classes, bounds or rules, or removing rules, yours waits a moment. If it can't get its turn,
+If someone else is saving classes, bounds or rules, removing rules, or approving a model, yours waits a moment. If it can't get its turn,
 or loses it before the change is written, you get a `409` that says to try again, and nothing changes. A `409` that says
 to reload to see what was saved is different: the change may have been written.
 
 Every save and removal adds an audit entry under the resource type `modelAdoption`, with the rules, or the bounds that
-changed, but not the names you gave your rules.
+changed, but not the names you gave your rules. An approval adds two: `modelAdoption.approved`, and
+`costCenter.modelAdded` on the cost center.

@@ -7,9 +7,8 @@ center's own bounds can only tighten the tenant's.
 A *model availability event* says that one new model was looked at. An *adoption* is what a cost
 center's rules came to for it: an add that waits for a person, or one that something blocks.
 
-**Nothing acts on these yet.** Rules can be saved and previewed. The switches that would start them
-can't be turned on until a held add can be approved, so that turning them on is always when "new"
-begins.
+Turning on noticing new models is when "new" begins. Each add then waits for an administrator.
+Adding without asking, and rules written by contacts, can't be turned on yet.
 
 The records are complete for the parts still to come, because an earlier version refuses a stored
 record with a field or a value it doesn't know. ``contacts_may_write``, ``started_at``,
@@ -416,7 +415,11 @@ def adoption_id(event_id: str, cost_center_id: str) -> str:
 
 
 def adoption_digest(adoption: Adoption) -> str:
-    """Everything a person approves. If any of it changes, they have to look again."""
+    """Everything a person approves. If any of it changes, they have to look again.
+
+    That includes a rule that was changed or turned off since. The add still uses the rule as it
+    was, but they have to see that first.
+    """
 
     seen = adoption.model_dump(
         mode="json",
@@ -426,6 +429,11 @@ def adoption_digest(adoption: Adoption) -> str:
         },
     )
     return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()
+
+
+class AdoptionApproval(MosaicModel):
+    # What the person saw. Anything else that has come of it since is refused.
+    expected_digest: str = Field(min_length=1, max_length=128)
 
 
 class AdoptionDismissal(MosaicModel):
