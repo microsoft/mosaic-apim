@@ -13,6 +13,7 @@ import {
   ChartMultipleRegular,
   CloudDatabaseRegular,
   CodeTextEditRegular,
+  BracesRegular,
   BuildingRegular,
   MoneyRegular,
   DismissRegular,
@@ -45,6 +46,7 @@ import { AuthGate } from './auth'
 import { ConsoleAccessGate } from './console-access'
 import { AdminProfilePage } from './pages/AdminProfilePage'
 import { AnalyticsPage } from './pages/AnalyticsPage'
+import { ApisPage } from './pages/ApisPage'
 import { CostCenterDetailPage, CostCentersPage } from './pages/CostCentersPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { EntitlementsPage } from './pages/EntitlementsPage'
@@ -84,6 +86,7 @@ const primaryNavigation: NavigationItem[] = [
   { to: '/models', label: 'Models', icon: <CloudDatabaseRegular /> },
   { to: '/pools', label: 'Pools', icon: <StackRegular /> },
   { to: '/mcps', label: 'MCPs', icon: <PuzzlePieceRegular /> },
+  { to: '/apis', label: 'APIs', icon: <BracesRegular /> },
   { to: '/identity', label: 'Identity', icon: <PersonAccountsRegular /> },
   { to: '/entitlements', label: 'Entitlements', icon: <ShieldKeyholeRegular /> },
   { to: '/cost-centers', label: 'Cost centers', icon: <BuildingRegular /> },
@@ -253,6 +256,7 @@ export default function App() {
               <Route path="/pools" element={<PoolsPage />} />
               <Route path="/pools/:poolId" element={<PoolDetailPage />} />
               <Route path="/mcps" element={<McpsPage />} />
+              <Route path="/apis" element={<ApisPage />} />
               <Route path="/identity" element={<IdentityPage />} />
               <Route path="/principals" element={<Navigate to="/identity?tab=users" replace />} />
               <Route path="/groups" element={<Navigate to="/identity?tab=groups" replace />} />
