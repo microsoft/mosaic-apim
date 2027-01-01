@@ -19,7 +19,7 @@ import {
   useAnnounce,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
-import { AddRegular, ArrowRoutingRegular, BuildingRegular, MoneyRegular, PeopleRegular, SettingsRegular, GaugeRegular, TagMultipleRegular } from '@fluentui/react-icons'
+import { AddRegular, ArrowRoutingRegular, BuildingRegular, MoneyRegular, PeopleRegular, SettingsRegular, GaugeRegular, SparkleRegular, TagMultipleRegular } from '@fluentui/react-icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -37,6 +37,7 @@ import { PageHeader } from '../components/PageHeader'
 import { SectionLayout, usePageSection } from '../components/SectionLayout'
 import { ResourceWorkbench } from '../components/ResourceWorkbench'
 import { CostCenterEditor } from '../components/CostCenterSetupForm'
+import { CostCenterNewModels } from '../components/CostCenterNewModels'
 import { CostCenterPocEditor, pocRoles } from '../components/CostCenterPocEditor'
 import { CostCenterDirectoryMembers } from '../components/CostCenterDirectoryMembers'
 import { CostCenterDirectoryOperations } from '../components/CostCenterDirectoryOperations'
@@ -359,6 +360,7 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
     { value: 'members', label: 'Members', icon: <PeopleRegular /> },
     { value: 'access', label: 'Resource access', icon: <GaugeRegular /> },
     { value: 'limits', label: 'Limits', icon: <GaugeRegular /> },
+    { value: 'newModels', label: 'New models', icon: <SparkleRegular /> },
     { value: 'budget', label: 'Budget', icon: <MoneyRegular /> },
   ]
   const [section, selectSection] = usePageSection(sections, 'overview', embedded ? 'centerTab' : 'tab')
@@ -649,6 +651,8 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
       </div>}
 
       {section === 'members' && <CostCenterDirectoryMembers costCenter={data} onSetup={() => workbench.open('edit', embedded ? data.id : undefined)} />}
+
+      {section === 'newModels' && <CostCenterNewModels key={data.id} costCenter={data} />}
 
       {section === 'budget' && <div className={styles.stack}><div className={styles.card}>
         <div className={styles.cardHeader}>

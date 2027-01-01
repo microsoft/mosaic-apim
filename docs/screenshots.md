@@ -86,6 +86,11 @@ roles, and sends two change requests through the normal services: one approved a
 waiting. Those shots run after every other view of that center, because they change its roles and the
 pending count. Drafting a change in the form sends nothing.
 
+The captures of rules for new models also add what they show on demand, through another such route. It turns on
+holding new models, saves rules for three cost centers and publishes two more fictional models. The real worker then
+holds them, one is approved, and one rule is changed. Those shots come near the end, because this changes the models and the
+notices that other pages show.
+
 Billing screenshots use only generated fictional Azure Cost Details rows, normalized through
 the production pricing service. One deployment-bound list is approved on the capture's UTC date
 at the same rate as the public seed, so provenance changes without changing its numerical rate;
@@ -593,6 +598,9 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-analytics-limits` | Console | `/analytics?tab=limits` | Dark | Grant limits |
 | `console-gateway-telemetry` | Console | Contoso AI Gateway, **Overview** section, scrolled to **Telemetry** | Light | Gateway telemetry |
 | `console-analytics-reliability` | Console | `/analytics?tab=reliability` | Dark | Reliability |
+| `console-new-models-waiting` | Console | `/entitlements?tab=newModels`, two fictional new models waiting for three cost centers, with **Details** open for one whose rule changed. Added on demand, near the end | Light | New models waiting for approval |
+| `console-cost-center-new-models` | Console | Customer Support → **New models**, its waiting models, two rules and the preview; added the same way, and nothing is edited | Light | A cost center's rules for new models |
+| `console-new-model-settings` | Console | `/settings?tab=newModels`, with holding new models on; added the same way | Light | What rules may do |
 | `console-environments` | Console | `/settings` | Light | Environments |
 | `console-azure-connections` | Console | `/settings?tab=connections`, commercial host identity and fictional Government service principal | Dark | Azure connections |
 | `console-environment-findings` | Console | `/settings?tab=findings` | Dark | Environment findings |

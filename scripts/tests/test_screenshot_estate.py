@@ -165,6 +165,26 @@ class ScreenshotEstateTests(unittest.TestCase):
             # The portal's ordinary fictional user isn't a contact.
             self.assertEqual(client.get(f"{base}/summary", headers=PORTAL_HEADERS).status_code, 404)
 
+    def test_fictional_rules_hold_two_new_models_for_three_centers(self) -> None:
+        with TestClient(build_demo_app(15173, 15174)) as client:
+            ids = client.post("/_demo/new-model-rules").json()
+            self.assertEqual(client.post("/_demo/new-model-rules").json(), ids)
+            held = client.get("/api/v1/model-adoption/adoptions").json()
+            self.assertEqual(
+                {(item["modelName"], item["costCenterName"], item["status"]) for item in held},
+                {
+                    ("Mistral Large", "Customer Support", "held"),
+                    ("Mistral Large", "Finance", "held"),
+                    ("o3-mini", "Customer Support", "held"),
+                    ("o3-mini", "Claims Operations", "blocked"),
+                },
+            )
+            added = client.get("/api/v1/model-adoption/adoptions?status=added").json()
+            self.assertEqual(
+                [(item["modelName"], item["costCenterName"]) for item in added],
+                [("o3-mini", "Finance")],
+            )
+
     def test_fictional_claude_month_shows_each_thing_the_comparison_can_say(self) -> None:
         with TestClient(build_demo_app(15173, 15174)) as client:
             for _ in range(2):
@@ -259,7 +279,7 @@ class ScreenshotEstateTests(unittest.TestCase):
             "_fictional_edge", "_review_fictional_edge", "_review_fictional_edge_mcp",
             "self_hosted_stage", "_review_self_hosted_stage", "self_hosted_usage",
             "open_contact_center", "_register_private_server", "_review_private_server",
-            "open_claude_month",
+            "open_claude_month", "open_new_models",
         }
         mutates_estate = [
             any(

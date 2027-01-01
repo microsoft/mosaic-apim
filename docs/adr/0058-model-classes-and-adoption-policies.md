@@ -244,7 +244,7 @@ weren't approved one by one.
 | 3 | Rules and bounds, with a preview, API only. The switches can't be turned on | **Yes** |
 | 4a | New models are noticed and held, and can be listed, checked again and dismissed | **Yes** |
 | 4b | Administrators approve, and noticing new models can be turned on, API only | **Yes** |
-| 5 | Rules and held models in the console | No |
+| 5 | Rules and held models in the console. A cost center's own bounds stay API only | **Yes** |
 | 6 | Adding without asking | No |
 | 7 | Contacts write rules and approve, API only | No |
 | 8 | The same in the portal | No |

@@ -520,6 +520,26 @@ def open_contact_center(path: str) -> Action:
     return act
 
 
+def open_new_models(path: str) -> Action:
+    """Add the fictional rules and the new models they hold, then open a page about them.
+
+    ``{center}`` in the path is the ID of a cost center that has rules.
+    """
+
+    def act(page: Page) -> None:
+        api = page.evaluate("window.__MOSAIC_CONFIG__.apiBaseUrl")
+        if not isinstance(api, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+", api):
+            raise CaptureError("New model captures require the local fictional API.")
+        added = page.request.post(f"{api}/_demo/new-model-rules", timeout=120_000)
+        if not added.ok:
+            raise CaptureError("The fictional rules for new models were not available.")
+        target = path.format(center=added.json()["centerId"])
+        page.goto(page.evaluate("window.location.origin") + target)
+        _settle(page)
+
+    return act
+
+
 def draft_change_request(page: Page) -> None:
     """Fill the change form. Nothing is sent."""
 
@@ -3171,6 +3191,45 @@ SHOTS: list[Shot] = [
         "Billing runs",
         actions=(open_claude_month, scroll_to_text("figures beside MOSAIC", margin=150)),
         height=1950,
+    ),
+    # These publish two more models and send notices, so nearly every other shot comes first.
+    Shot(
+        "console-new-models-waiting",
+        "console",
+        "/entitlements?tab=newModels",
+        "light",
+        "New models that cost centers",
+        actions=(
+            open_new_models("/entitlements?tab=newModels"),
+            click_button("Details of Mistral Large for Customer Support"),
+            wait_for_text("The rule changed after this was proposed"),
+        ),
+        height=1390,
+    ),
+    Shot(
+        "console-cost-center-new-models",
+        "console",
+        "/cost-centers",
+        "light",
+        "Cost centers",
+        actions=(
+            open_new_models("/cost-centers/{center}?tab=newModels"),
+            wait_for_text("If the models you publish today were new"),
+            wait_for_text("What would happen"),
+        ),
+        height=1350,
+    ),
+    Shot(
+        "console-new-model-settings",
+        "console",
+        "/settings?tab=newModels",
+        "light",
+        "What rules may do",
+        actions=(
+            open_new_models("/settings?tab=newModels"),
+            scroll_to_text("Hold new models for cost centers", margin=200),
+        ),
+        height=1200,
     ),
     # Keep the unapplied key-setting change last, after provider reviews and connection shots.
     Shot(

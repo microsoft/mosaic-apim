@@ -6,10 +6,16 @@ This guide is for administrators. A **class** is a label you give a model, such 
 what a cost center wants done with a new model of a class, such as "add new small models with our usual limits".
 
 > [!IMPORTANT]
-> **No rule adds a model by itself yet.** Once you [turn on noticing new models](#turn-it-on), MOSAIC holds each new
-> model a rule matches, and an administrator approves it. Until then, nothing acts on classes or rules. Classes have a
-> page. Rules and held models don't yet, only the API.
+> **No rule adds a model by itself yet.** Once you [turn on holding new models](#turn-it-on), MOSAIC holds each new
+> model a rule matches, and an administrator approves it. Until then, nothing acts on classes or rules.
 > [ADR 0058](adr/0058-model-classes-and-adoption-policies.md) says what's planned.
+
+| To | Open |
+| --- | --- |
+| Give models a class | **Models > Classes** |
+| Decide what rules may do, and hold new models | **Settings > New models** |
+| Write and preview a cost center's rules | **Cost centers**, a cost center, then **New models** |
+| Approve or dismiss what waits | **Entitlements > New models**, or the cost center's own **New models** |
 
 - [How classes work](#how-classes-work)
 - [Give models a class](#give-models-a-class)
@@ -57,7 +63,8 @@ page loads the latest, keeps your other choices, and tells you what to check.
 
 ## Decide what rules may do
 
-**Bounds** are the most any rule may do. Until you set them, no rule can be saved.
+**Bounds** are the most any rule may do. They're under **What rules may do** in **Settings > New models**. Until you
+allow a class there, no rule can be saved.
 
 | Bound | Starts as |
 | --- | --- |
@@ -71,8 +78,9 @@ page loads the latest, keeps your other choices, and tells you what to check.
 
 - If you set a ceiling, each rule has to set that limit. No limit counts as too high.
 - Quotas are compared by the month. 1,000 tokens a day counts as 31,000, and 1,000 an hour as 744,000.
-- You can give one cost center bounds of its own. They can only be stricter than yours, never looser. If you tighten
-  yours later, the stricter of the two always counts. Up to 200 cost centers can have their own.
+- You can give one cost center bounds of its own, with [the API](#api-for-rules) only. They can only be stricter than
+  yours, never looser. If you tighten yours later, the stricter of the two always counts. Up to 200 cost centers can
+  have their own. The Settings page says how many do, and keeps them when you save.
 
 ## Write a cost center's rules
 
@@ -87,7 +95,15 @@ A rule has a name, the classes it covers, and optionally the providers. It then 
 Rules are read in order and the first that matches is the only one used. A model without a class matches none. A rule
 never changes a model the cost center already has settings for, and that includes Not available.
 
-You can't save a rule that goes past the bounds. Turning a cost center's rules on needs a confirmation.
+1. Open the cost center, then **New models**, and choose **Add a rule**.
+2. Give the rule a name and its classes. Providers, quotas and calls, and copying limits from another model are there
+   too. **Edit** opens them again later.
+3. In the rule's row, choose what it does, who gets the model, and the two limits most rules set.
+4. Choose **Save rules**. Nothing is saved before that, and **Discard** puts everything back.
+5. Turn on **Use these rules for new models**, and confirm.
+
+A rule that goes past the bounds isn't saved, and the page says which one and why. While the rules are on, a saved
+change counts at once.
 
 ## Preview them
 
@@ -95,14 +111,17 @@ The preview goes through the models you publish now and says what your rules wou
 reads prices, budgets and gateways, and changes nothing. It leaves out models in pools, and counts those without a
 class.
 
-It covers 50 models at a time. If there are more, `nextSkip` is what to send as `skip` to get the next ones. To ask
-about one model, send it as `resource`.
+The page shows it under the saved rules. To see it for changes you haven't saved, choose **Preview**.
 
 A model is held when either of its prices isn't on the [price list](pricing.md). That includes embedding models,
 which have no output and so no output price. To let a rule add one without asking, give it an output price of 0.
 
 If a setting the cost center already has no longer works, such as access to a model that's gone or a limit on one,
-every model is `blocked` until you fix it. Adding one by hand would be refused too.
+every model is `blocked` until you fix it. Adding one by hand would be refused too. MOSAIC names each limit whose model
+or server is gone, up to 10 of them, so you can remove them.
+
+With the API, it covers 50 models at a time. If there are more, `nextSkip` is what to send as `skip` to get the next
+ones. To ask about one model, send it as `resource`.
 
 | Each model has | Meaning |
 | --- | --- |
@@ -118,11 +137,11 @@ every model is `blocked` until you fix it. Adding one by hand would be refused t
 
 ## Turn it on
 
-Noticing new models starts off. To turn it on, send `"enabled": true` to `PUT /settings`, with your bounds. MOSAIC then
-looks every five minutes, and holds each new model for the cost centers whose rules match. Administrators get one
-notice for each model, however many cost centers hold it.
+Holding new models starts off. To turn it on, open **Settings > New models** and turn on **Hold new models for cost
+centers**. MOSAIC then looks every five minutes, and holds each new model for the cost centers whose rules match.
+Administrators get one notice for each model, however many cost centers hold it. It names the model and opens the list.
 
-Adding without asking, and rules that contacts write, can't be turned on yet.
+Adding without asking, and rules that contacts write, can't be turned on yet. Their switches are there, but don't move.
 
 - A model is new if it was published after you last turned it on. If you turn it off and on again, the models published
   in between don't count.
@@ -140,20 +159,27 @@ If you turn it off, held models stay where they are. They can be dismissed, but 
 Approving gives the cost center the model, with the access and limits you were shown. In General it only sets the
 limits.
 
-1. Read the held model with `GET /adoptions/{id}`. `checks` says why it waits.
-2. If it's `blocked`, fix what it says, then send `POST /adoptions/{id}/check`. If its rule copies
-   another model's limits, and those limits are what blocks it, this takes the ones that model has now. Otherwise its
-   limits stay as they were shown.
-3. Send its `digest` as `expectedDigest` to `POST /adoptions/{id}/approve`.
-4. If access is Automatic, [review and apply the plan](access.md) for the group's grant. Nobody can call the model
-   until you do. If members ask for it instead, there's nothing to apply until someone asks.
+1. Open **Entitlements > New models**. Each row is one model for one cost center, with who would get it and the limits.
+   **Details** says why it waits, and what it costs.
+2. If a row says **Can't be added yet**, fix what it says, then choose **Check again** in **Details**. If its rule
+   copies another model's limits, and those limits are what blocks it, this takes the ones that model has now. Otherwise
+   its limits stay as they were shown.
+3. Choose **Approve**. To decide against it, choose **Dismiss**.
+4. If everyone gets the model at once, [review and apply the plan](access.md) for the group's grant. The page links to
+   it. Nobody can call the model until you do. If members ask for it instead, there's nothing to apply until someone
+   asks.
 
 MOSAIC checks everything again before it writes. If a price, the model's class or the result of a check changed since you
-looked, it adds nothing and answers `409` with `adoptionChanged`. Read the held model again, and approve it with its new
-`digest` if you still want it.
+looked, it adds nothing and shows you the latest. Approve that if you still want it.
 
-**That includes the cost center's rule.** If it was changed, turned off or removed since, `checks` says so, as
-`ruleChanged` or `ruleOff`. You can still approve the model. It's added with the rule as it was when the model was new.
+**That includes the cost center's rule.** If it was changed, turned off or removed since, the row says so. You can still
+approve the model. It's added with the rule as it was when the model was new.
+
+**Added** lists the models that were approved.
+
+With the API, read the held model with `GET /adoptions/{id}` and send its `digest` as `expectedDigest` to
+`POST /adoptions/{id}/approve`. If something changed, the answer is `409` with `adoptionChanged`: read it again for its new
+`digest`. A changed rule is `ruleChanged` or `ruleOff` in `checks`.
 
 To take a model back, remove it from the cost center as you would any other.
 
