@@ -219,7 +219,8 @@ Each save answers with what it saved and the version to send next.
 | `422` | `unknownClass`, `unknownCostCenter` | It names something that no longer exists |
 
 If someone else is saving classes, bounds or rules, or removing rules, yours waits a moment. If it can't get its turn,
-you get a `409` and nothing changes. A `409` that says it took too long is different: reload to see what was saved.
+or loses it before the change is written, you get a `409` that says to try again, and nothing changes. A `409` that says
+to reload to see what was saved is different: the change may have been written.
 
 Every save and removal adds an audit entry under the resource type `modelAdoption`, with the rules, or the bounds that
 changed, but not the names you gave your rules.

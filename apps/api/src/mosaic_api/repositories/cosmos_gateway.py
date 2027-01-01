@@ -27,13 +27,14 @@ from mosaic_api.errors import ConflictError
 from mosaic_api.governed_apis import GovernedApi
 from mosaic_api.model_pools import MODEL_POOL_ENTITY, ModelPool
 from mosaic_api.observed import ObservedEntity
-from mosaic_api.repositories.base import PublicationLock
-from mosaic_api.repositories.cosmos import CosmosRepositoryBase
+from mosaic_api.repositories.base import LeaseFence, PublicationLock
+from mosaic_api.repositories.cosmos import CosmosLeaseFence, CosmosRepositoryBase
 from mosaic_api.repositories.observation_writes import GATEWAY_AUTHORED_FIELDS, PUBLISHED_CHANGED
 
 logger = structlog.get_logger()
 
 OBSERVED_DELETE_BATCH = 50
+LEASE_RELEASE_ATTEMPTS = 5
 
 
 class CosmosGatewayRepository(CosmosRepositoryBase):
@@ -791,7 +792,7 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
 
     async def renew_scope_lease(
         self, tenant_id: str, scope: str, owner_id: str, *, lease_seconds: float
-    ) -> None:
+    ) -> LeaseFence:
         lease_id = deterministic_id("scopeLease", tenant_id, scope)
         lost = ConflictError(
             "The scope lease expired or was acquired by another worker.",
@@ -806,7 +807,7 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
                 or _lease_expiry(item) <= now
             ):
                 raise lost
-            await self._desired.replace_item(
+            renewed = await self._desired.replace_item(
                 item=lease_id,
                 body={**item, "expiresAt": (now + timedelta(seconds=lease_seconds)).isoformat()},
                 etag=item["_etag"],
@@ -817,28 +818,38 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
             exceptions.CosmosAccessConditionFailedError,
         ) as error:
             raise lost from error
+        return CosmosLeaseFence(lease=dict(renewed), etag=renewed.get("_etag"))
 
     async def release_scope_lease(self, tenant_id: str, scope: str, owner_id: str) -> None:
         lease_id = deterministic_id("scopeLease", tenant_id, scope)
-        try:
-            item = await self._desired.read_item(item=lease_id, partition_key=tenant_id)
-        except exceptions.CosmosResourceNotFoundError:
-            return
-        if item.get("ownerId") != owner_id or item.get("tenantId") != tenant_id:
-            logger.warning("scope_lease_lost", scope=scope, owner_id=owner_id)
-            return
-        try:
-            await self._desired.delete_item(
-                item=lease_id,
-                partition_key=tenant_id,
-                etag=item["_etag"],
-                match_condition=MatchConditions.IfNotModified,
-            )
-        except (
-            exceptions.CosmosResourceNotFoundError,
-            exceptions.CosmosAccessConditionFailedError,
-        ):
-            logger.warning("scope_lease_lost", scope=scope, owner_id=owner_id)
+        taken: list[object] = []
+        for _ in range(LEASE_RELEASE_ATTEMPTS):
+            try:
+                item = await self._desired.read_item(item=lease_id, partition_key=tenant_id)
+            except exceptions.CosmosResourceNotFoundError:
+                return
+            if item.get("ownerId") != owner_id or item.get("tenantId") != tenant_id:
+                break
+            # An owner can take the same lease again once it ran out, and that one isn't ours to
+            # let go. Only taking a lease sets this time. Renewing it and guarded writes keep it.
+            taken.append(item.get("createdAt"))
+            if taken[-1] != taken[0]:
+                break
+            try:
+                await self._desired.delete_item(
+                    item=lease_id,
+                    partition_key=tenant_id,
+                    etag=item["_etag"],
+                    match_condition=MatchConditions.IfNotModified,
+                )
+                return
+            except exceptions.CosmosResourceNotFoundError:
+                break
+            except exceptions.CosmosAccessConditionFailedError:
+                # Taken over, or a write this lease guards landed after its caller stopped waiting.
+                # Reading again tells which. After that, no such write can land any more.
+                continue
+        logger.warning("scope_lease_lost", scope=scope, owner_id=owner_id)
 
 
 def _lease_expiry(item: dict[str, Any]) -> datetime:

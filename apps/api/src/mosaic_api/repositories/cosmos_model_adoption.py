@@ -7,6 +7,7 @@ from mosaic_api.model_adoption import (
     adoption_policy_id,
     adoption_settings_id,
 )
+from mosaic_api.repositories.base import LeaseFence
 from mosaic_api.repositories.cosmos import CosmosRepositoryBase
 from mosaic_api.repositories.model_adoption import CHANGED
 
@@ -23,8 +24,17 @@ class CosmosModelAdoptionRepository(CosmosRepositoryBase):
             AdoptionPolicy, tenant_id, adoption_policy_id(tenant_id, cost_center_id)
         )
 
-    async def save[R: (AdoptionSettings, AdoptionPolicy)](self, record: R, audit: AuditEvent) -> R:
-        return await self._save_version(record, audit, CHANGED)
+    async def save[R: (AdoptionSettings, AdoptionPolicy)](
+        self, record: R, audit: AuditEvent, fence: LeaseFence
+    ) -> R:
+        return await self._save_version(record, audit, CHANGED, fence)
 
-    async def delete_policy(self, policy: AdoptionPolicy, audit: AuditEvent) -> None:
-        await self._mutate(policy, policy.id, audit, "delete", conflict_message=CHANGED)
+    async def delete_policy(
+        self, policy: AdoptionPolicy, audit: AuditEvent, fence: LeaseFence
+    ) -> None:
+        await self._execute_batch(
+            [self._delete_operation(policy.id, policy), ("create", (self._document(audit),))],
+            audit,
+            CHANGED,
+            fence=fence,
+        )

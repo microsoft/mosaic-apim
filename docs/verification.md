@@ -11,6 +11,7 @@
 - [A self-hosted gateway that was deleted](#a-self-hosted-gateway-that-was-deleted)
 - [Verifying a promotion](#verifying-a-promotion)
 - [Verifying a self-hosted runtime](#verifying-a-self-hosted-runtime)
+- [Saves that share one lease](#saves-that-share-one-lease)
 - [Entra-backed center evidence](#entra-backed-center-evidence)
 - [End-to-end UI testing](#end-to-end-ui-testing)
 
@@ -1193,6 +1194,23 @@ public address. **None has been run.**
 The live run needs a non-production API Management service on the Developer tier, a cluster with one
 self-hosted gateway, and a small model on each server. To confirm a check, add its dated result here with
 an anchor, and name that anchor in `SELF_HOSTED_PROOFS`.
+
+## Saves that share one lease
+
+Saves of model classes, bounds and rules take turns, and each one writes its turn's lease together with its record
+([ADR 0058](adr/0058-model-classes-and-adoption-policies.md)). The tests use a stand-in for Cosmos DB. **It hasn't been
+run on a real account.** The first deployment has to show that Cosmos DB takes the record, its audit entry and the
+conditional replace of the lease as one transaction:
+
+1. In a non-production environment, open **Models > Classes**, give a model a class and save. The save works, and the
+   class is there after a reload. If the store didn't accept the lease in the transaction, no save would work at all.
+2. Save again right away. That works too, so the first save let go of its turn.
+3. Open the page in two windows, save in one, and then change something and save in the other. The second one says that
+   someone changed the classes, and the first one's change is still there.
+
+These steps don't show a write that arrives late, because nothing in MOSAIC can hold one back on purpose.
+
+No live result is recorded for this yet.
 
 ## Entra-backed center evidence
 
