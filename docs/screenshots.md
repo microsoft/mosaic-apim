@@ -533,6 +533,9 @@ to include both the daily trend and the complete last-24-hours chart.
 | `console-pool-fallback` | Console | `/pools?tab=suggestions`, **Create pool** on the Claude Haiku 4.5 suggestion as a **Fallback chain**, **3. Models** step with Claude Sonnet 4.5 added as tier 2, never saved | Dark | Fallback chain |
 | `console-endpoint-pools` | Console | `/models?tab=endpoints`, Contoso AI Foundry selected, scrolled to **Used by pools** dependencies | Dark | Pools on an endpoint |
 | `console-mcps` | Console | `/mcps`, selected published server with its model-calling identity | Light | MCP servers |
+| `console-apis` | Console | `/apis`, Orders API selected with its owner and existing keys, operations and technical details collapsed | Light | APIs |
+| `console-api-detail` | Console | `/apis`, Service status selected, an API that asks for no key, with its operations and technical details opened | Dark | An API without a key |
+| `console-api-adopt` | Console | `/apis?mode=import`, Shipping rates ticked beside APIs that are on record or managed under Models, never imported | Light | Import ordinary APIs |
 | `console-identity` | Console | `/identity?tab=agents`, selected agent detail beside the list | Dark | Identity |
 | `console-people-search` | Console | `/identity?tab=users`, **Add person**, selected result, never added | Light | Find a person |
 | `console-identity-detail` | Console | `/identity?tab=agents`, selected agent overview workspace | Dark | Identity details |

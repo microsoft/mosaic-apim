@@ -738,13 +738,22 @@ and never holds a key kept in Azure Government.
    **Expose an API**, accept the suggested application ID URI, `api://<application ID>`. Then set
    `MOSAIC_AWS_FEDERATION_AUDIENCE` on MOSAIC's API to that URI. With azd, run
    `azd env set MOSAIC_AWS_FEDERATION_AUDIENCE api://<application ID>` and provision. With Terraform, set
-   `aws_federation_audience`. If you made a registration for
-   [reading bills](pricing.md#connections-and-least-privilege), you can use the same URI here.
+   `aws_federation_audience`.
+
+   **If MOSAIC is already running, provisioning with azd puts placeholder images back.** Afterward, deploy the real
+   API, console and portal images again, as [When provisioning is
+   required](upgrades.md#when-provisioning-is-required) says. Or don't provision now: run the `azd env set`, so that
+   the value is kept later, and add the same value to the API web app's settings yourself.
+
+   If you made a registration for
+   [reading bills](billing-access-setup.md), you can use the same URI here.
 
    **The registration has to give version 1 tokens.** Under **Manifest**, check that `requestedAccessTokenVersion`
    is `null` or `1`. AWS doesn't compare the audience of a version 2 token, so MOSAIC refuses to sign in with one and
-   writes no policy for it. A registration made for Anthropic or OpenAI gives version 2, so don't use that one. After
-   you change it, Azure can go on giving the old kind for up to a day. A new registration is quicker.
+   writes no policy for it. A registration made for Anthropic or OpenAI gives version 2, so don't use that one, and don't
+   change it. **Don't change one that Google trusts either:** its tokens would get another issuer and audience, and
+   Google would refuse them. [Make a separate one for AWS](billing-access-setup.md#1-register-an-application-in-microsoft-entra-id).
+   That's quicker too, because after a change Azure can go on giving the old kind for up to a day.
 2. **Open the endpoint** and turn on **Renew automatically**.
 3. **Open Policies to paste in AWS.** In AWS IAM, add an identity provider for the address and audience
    shown. Then create a role with the trust policy and permissions policy shown. Set its maximum
@@ -946,6 +955,9 @@ It goes by what you tick:
   You need to do that once for gateways last checked before MOSAIC v0.4.0.
 - A gateway with only user-assigned identities can't be ticked, because the sign-in doesn't use those.
 - If the rule itself is wrong, the first call still fails with a `502`.
+- The review and Apply also refuse a model if a billing connection uses the endpoint's rule. MOSAIC doesn't let
+  you set that up, so you'd only see it with records that an earlier version saved. [Pricing](pricing.md#anthropic-let-mosaic-fetch-a-month)
+  has what to do.
 
 One endpoint holds one rule ID. Anthropic recommends a rule for each identity, so for several gateways you
 can register an endpoint for each. To share one endpoint, use a rule whose condition lists every object ID.

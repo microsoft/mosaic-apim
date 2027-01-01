@@ -3,14 +3,15 @@
 The rule MOSAIC reads billing figures with gives tokens that manage the whole Anthropic
 organization, so no gateway may sign in with it. Whoever saves a rule holds ``rule_lease``, asks
 here first, and saves inside what the lease gives. A billing connection asks again each time before
-it signs in.
+it signs in, and so do a model's review and Apply. Those need no lease: their endpoint is already
+saved, so a connection that's being saved sees its rule.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
-from mosaic_api.errors import UpstreamError
+from mosaic_api.errors import ConflictError, UpstreamError
 from mosaic_api.repositories.base import (
     GatewayRepository,
     ModelEndpointRepository,
@@ -22,6 +23,16 @@ RULE_SCOPE = "anthropic-sign-in-rules"
 RULE_BUSY = "MOSAIC is saving another Anthropic sign-in rule. Try again in a moment."
 # Around a save. ``nullcontext`` is one that guards nothing.
 Saving = Callable[[], AbstractAsyncContextManager[None]]
+# The names of a tenant's billing connections that sign in with a rule.
+BillingRuleUsers = Callable[[str, str], Awaitable[list[str]]]
+# What to do about it before an endpoint is saved, and the part that's the same ever after: a saved
+# endpoint keeps its rule. The scope has to go too. MOSAIC can't read a rule, so it can't tell that
+# billing's old one still manages the organization.
+NEEDS_A_RULE = "Create a rule for this endpoint."
+FREE_THE_RULE = (
+    "give every billing connection that uses this rule another one or delete it, take the "
+    "org:admin scope off this rule in the Claude Console"
+)
 
 
 @asynccontextmanager
@@ -72,12 +83,33 @@ async def endpoint_with_rule(
     return None
 
 
-async def billing_connection_with_rule(
-    pricing: PricingRepository, tenant_id: str, rule_id: str
-) -> str | None:
-    """The name of a billing connection that signs in with this rule."""
+async def refuse_billing_rule(
+    find: BillingRuleUsers | None, tenant_id: str, rule_id: str, *, instead: str, **details: str
+) -> None:
+    """Raise if a gateway would sign in with a rule that MOSAIC reads billing figures with."""
 
-    for connection in await pricing.list_anthropic_billing_connections(tenant_id):
-        if same_rule(connection.sign_in.rule_id, rule_id):
-            return connection.name
-    return None
+    names = await find(tenant_id, rule_id) if find is not None else []
+    if names:
+        *others, last = names
+        who = (
+            f"The billing connections {', '.join(others)} and {last} sign in"
+            if others
+            else f"The billing connection {last} signs in"
+        )
+        raise ConflictError(
+            f"{who} with this rule, which can manage the whole Anthropic organization. "
+            f"A gateway must never have it. {instead}",
+            details={**details, "reason": "ruleInUse"},
+        )
+
+
+async def billing_connections_with_rule(
+    pricing: PricingRepository, tenant_id: str, rule_id: str
+) -> list[str]:
+    """The names of the billing connections that sign in with this rule. Several can share one."""
+
+    return [
+        connection.name
+        for connection in await pricing.list_anthropic_billing_connections(tenant_id)
+        if same_rule(connection.sign_in.rule_id, rule_id)
+    ]

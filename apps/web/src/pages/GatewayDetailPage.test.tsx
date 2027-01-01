@@ -201,6 +201,19 @@ describe('GatewayDetailPage management mode', () => {
     api.listGatewayNamedValues.mockResolvedValue([])
   })
 
+  it.each([
+    ['Model APIs', '/models?import=gateway_1'],
+    ['MCP servers', '/mcps?import=gateway_1'],
+    ['APIs', '/apis?import=gateway_1'],
+  ])('hands the import of %s to the page that owns them', async (name, destination) => {
+    const user = userEvent.setup()
+    serve(gateway())
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Import' }))
+    await user.click(await screen.findByRole('menuitem', { name }))
+    expect(screen.getByTestId('gateway-location')).toHaveTextContent(destination)
+  })
+
   it('edits record metadata in the workspace and returns without changing management mode', async () => {
     const user = userEvent.setup()
     serve(gateway())

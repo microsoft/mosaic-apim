@@ -162,6 +162,11 @@ from mosaic_api.repositories import (
     GatewayRepository,
     ModelEndpointRepository,
 )
+from mosaic_api.services.anthropic_rules import (
+    FREE_THE_RULE,
+    BillingRuleUsers,
+    refuse_billing_rule,
+)
 from mosaic_api.services.apply_recovery import (
     KEYS_NOT_LOOKED_UP,
     Keys,
@@ -394,6 +399,23 @@ _OPENAI_FIELD_LABELS = {
     "serviceAccountId": "OpenAI service account ID",
     "entraAudience": "Microsoft Entra application ID URI",
 }
+
+
+# What to do about a rule that billing signs in with. A publication keeps its endpoint from the
+# start, so another endpoint needs a publication of its own.
+_DRAFT_WAYS_OUT = (
+    "To publish this model, make a new publication from an endpoint with a rule of its own, "
+    f"because this one keeps its endpoint. Or {FREE_THE_RULE}, then review this one again."
+)
+# An Apply keeps the key the gateway's token is cached under, so it neither drops the token nor
+# renews it.
+_PUBLISHED_WAYS_OUT = (
+    "This model is already published, so no change to it can be applied, not even one that takes "
+    "someone's access away. To cut all access at once, unpublish the model. To keep it, "
+    f"{FREE_THE_RULE}, then apply again. The gateway can use a token it already has until that "
+    f"expires, up to {anthropic_federation.LONGEST_TOKEN_SECONDS // 3600} hours later. Applying "
+    "doesn't change that, so there's no reason to wait before you apply."
+)
 
 
 def _require_covered_gateway(endpoint: ModelEndpoint, gateway: Gateway) -> None:
@@ -791,8 +813,10 @@ class PublishingService:
         blocked_list: BlockedListGate | None = None,
         self_hosted_evidence: EvidenceReader | None = None,
         counted_calls: CountedCalls | None = None,
+        billing_rule_users: BillingRuleUsers | None = None,
     ) -> None:
         self._repository = repository
+        self._billing_rule_users = billing_rule_users
         self._cost_centers = cost_center_repository
         # What a new blocked list holds. Without it, a list MOSAIC creates blocks nothing until
         # the budget check writes it.
@@ -1051,6 +1075,27 @@ class PublishingService:
 
         if endpoint.ticks_gateways() and endpoint.sign_in() == "incompleteFederation":
             raise not_azure(endpoint.name)
+
+    async def _refuse_billing_rule(
+        self, publication: Publication, endpoint: ModelEndpoint
+    ) -> None:
+        """Refuse an Anthropic sign-in rule that MOSAIC also reads billing figures with.
+
+        That also holds back a change that takes someone's access away, so it says how to go on.
+        """
+
+        federation = endpoint.anthropic.federation if endpoint.anthropic is not None else None
+        if federation is None:
+            return
+        published = publication.may_own_gateway_state()
+        await refuse_billing_rule(
+            self._billing_rule_users,
+            endpoint.tenant_id,
+            federation.rule_id,
+            instead=_PUBLISHED_WAYS_OUT if published else _DRAFT_WAYS_OUT,
+            publicationId=publication.id,
+            modelEndpointId=endpoint.id,
+        )
 
     def _require_external_execution(self, endpoint: ModelEndpoint) -> None:
         """Refuse every write until a real gateway has shown the whole path works."""
@@ -1329,11 +1374,13 @@ class PublishingService:
         return saved
 
     async def _link_before_unpublish(self, actor: Actor, publication: Publication) -> None:
-        """Link the API's catalog record, if there is one that no publication has.
+        """Link the API's catalog record and this publication, if either doesn't name the other.
 
         An unlinked record counts as an import, which the gateway serves whatever MOSAIC does. So
-        people would still be offered the model after its API is gone. An Apply can leave one, and
-        so can importing the API again after its record was removed.
+        people would still be offered the model after its API is gone. And a grant finds its
+        publication only when both name each other, so without that it couldn't show as revoked.
+        An Apply can leave either side out, and so can importing the API again after its record
+        was removed.
         """
 
         if not self._owns(publication, PublishedResourceKind.API, publication.api_name):
@@ -1342,21 +1389,31 @@ class PublishingService:
             actor.tenant_id,
             model_api_id(actor.tenant_id, publication.gateway_id, publication.api_name),
         )
-        if record is None or record.publication_id is not None:
+        if record is None or record.publication_id not in {None, publication.id}:
             return
-        try:
-            await self._repository.replace_model_api(
-                record.model_copy(
-                    update={"publication_id": publication.id, "updated_at": utc_now()}
-                ),
-                self._audit(actor, "modelApi.publicationLinked", record.id, "modelApi"),
+        if record.publication_id is None:
+            try:
+                await self._repository.replace_model_api(
+                    record.model_copy(
+                        update={"publication_id": publication.id, "updated_at": utc_now()}
+                    ),
+                    self._audit(actor, "modelApi.publicationLinked", record.id, "modelApi"),
+                )
+            except ConflictError as exc:
+                raise ConflictError(
+                    "Someone changed this model's catalog entry just now, so nothing was "
+                    "unpublished. Try again.",
+                    details={"id": publication.id, "reason": "modelApiChanged"},
+                ) from exc
+        # Checked even if the record was linked already: a stop between the two saves leaves that.
+        await self._link_publication(actor, publication, record.id)
+
+    async def _link_publication(self, actor: Actor, publication: Publication, record: str) -> None:
+        current = await self.get_publication(actor, publication.id)
+        if current.model_api_id != record:
+            await self._repository.record_publication_state(
+                current.model_copy(update={"model_api_id": record, "updated_at": utc_now()})
             )
-        except ConflictError as exc:
-            raise ConflictError(
-                "Someone changed this model's catalog entry just now, so nothing was unpublished. "
-                "Try again.",
-                details={"id": publication.id, "reason": "modelApiChanged"},
-            ) from exc
 
     async def _save_linked_model_api(self, actor: Actor, publication: Publication) -> ModelApi:
         record_id = model_api_id(actor.tenant_id, publication.gateway_id, publication.api_name)
@@ -1523,6 +1580,7 @@ class PublishingService:
         endpoint = await self._load_endpoint(actor, publication.model_endpoint_id)
         external = endpoint.is_governed_external()
         self._require_own_sign_in(endpoint)
+        await self._refuse_billing_rule(publication, endpoint)
         if _external_blockers(endpoint):
             return await self._plan_external(actor, publication, endpoint)
         publication = _with_endpoint_settings(publication, endpoint)
@@ -2889,6 +2947,7 @@ class PublishingService:
         self._require_external_execution(endpoint)
         if publication.access_state == "unknown":
             raise ConflictError("Recover this publication's interrupted apply before applying")
+        await self._refuse_billing_rule(publication, endpoint)
         publication = _with_endpoint_settings(publication, endpoint)
         gateway = await self._load_gateway(actor, publication.gateway_id)
         external = endpoint.is_governed_external()
@@ -2985,6 +3044,8 @@ class PublishingService:
             latest = await self._load_endpoint(actor, publication.model_endpoint_id)
             _require_covered_gateway(latest, gateway)
             openai_federation.require_reviewed_sign_in(publication, latest)
+            # Billing can't take a saved endpoint's rule, but an API from before it checked could.
+            await self._refuse_billing_rule(publication, latest)
         run = self._claim(actor, publication, plan, owner)
         # If an operator released this lock meanwhile, stop before anything is saved.
         await self._assert_lock(publication, run)

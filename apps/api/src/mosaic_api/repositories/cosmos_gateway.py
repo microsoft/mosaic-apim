@@ -822,12 +822,18 @@ class CosmosGatewayRepository(CosmosRepositoryBase):
 
     async def release_scope_lease(self, tenant_id: str, scope: str, owner_id: str) -> None:
         lease_id = deterministic_id("scopeLease", tenant_id, scope)
+        taken: list[object] = []
         for _ in range(LEASE_RELEASE_ATTEMPTS):
             try:
                 item = await self._desired.read_item(item=lease_id, partition_key=tenant_id)
             except exceptions.CosmosResourceNotFoundError:
                 return
             if item.get("ownerId") != owner_id or item.get("tenantId") != tenant_id:
+                break
+            # An owner can take the same lease again once it ran out, and that one isn't ours to
+            # let go. Only taking a lease sets this time. Renewing it and guarded writes keep it.
+            taken.append(item.get("createdAt"))
+            if taken[-1] != taken[0]:
                 break
             try:
                 await self._desired.delete_item(

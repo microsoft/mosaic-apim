@@ -146,6 +146,7 @@ from mosaic_api.domain import (
     utc_now,
 )
 from mosaic_api.environments import EnvironmentColor, EnvironmentCreate
+from mosaic_api.governed_apis import GovernedApiUpdate
 from mosaic_api.integrations.aoai import CognitiveServicesClient
 from mosaic_api.integrations.aoai.backend_key_access import KeyVaultLocator
 from mosaic_api.integrations.aoai.client import SubscriptionScanner
@@ -255,6 +256,7 @@ from mosaic_api.services.cost_center_requests import CostCenterRequestService
 from mosaic_api.services.cost_centers import CostCenterService
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.feature_readiness import gateway_usage_probe
+from mosaic_api.services.governed_apis import GovernedApiService
 from mosaic_api.services.mcp_endpoints import build_mcp_client_factory
 from mosaic_api.services.mcp_publishing import McpPublishingService
 from mosaic_api.services.model_classes import ModelClassService
@@ -1933,6 +1935,37 @@ def _date_history(
         )
 
 
+# What an administrator wrote about each ordinary API on record: summary, owning team, contact.
+# Service status has no owner yet. Shipping rates isn't on record, so the import has one to offer.
+APIS_ON_RECORD: dict[str, tuple[str, str | None, str | None]] = {
+    "orders-api": (
+        "Look up customer orders, start returns and track shipments.",
+        "Order fulfilment",
+        "mailto:orders-team@contoso.com",
+    ),
+    "hr-directory": (
+        "Find employees and organizational units for internal tools.",
+        "People systems",
+        "https://intranet.contoso.com/people-systems",
+    ),
+    "status-page": ("Current status of Contoso's public services.", None, None),
+}
+
+
+async def _put_apis_on_record(services: DemoServices, admin: Actor, gateway_id: str) -> None:
+    governed_apis = GovernedApiService(services.gateway_repository)
+    adopted = await governed_apis.adopt(
+        admin, gateway_id, ImportRequest(api_names=list(APIS_ON_RECORD))
+    )
+    for record in adopted:
+        summary, owning_team, contact_url = APIS_ON_RECORD[record.api_name]
+        await governed_apis.update(
+            admin,
+            record.id,
+            GovernedApiUpdate(summary=summary, owning_team=owning_team, contact_url=contact_url),
+        )
+
+
 async def _add_tags(services: DemoServices, actor: Actor, *tags: dict[str, Any]) -> None:
     current = await services.tags.get(actor)
     definitions = [*current.definitions, *(TagDefinition.model_validate(tag) for tag in tags)]
@@ -2051,6 +2084,7 @@ async def seed_estate(services: DemoServices, tenant_id: str) -> Estate:
         ImportRequest(api_names=["orders-mcp", "docs-search-mcp", "service-desk-mcp"]),
     ):
         estate.mcp_servers[server.api_name] = server.id
+    await _put_apis_on_record(services, admin, gateway.id)
     catalog_summaries = {
         "azure-openai": "The shared Azure OpenAI surface, with semantic caching and safety.",
         "foundry-inference": "Open-weight and partner models from Azure AI Foundry.",
