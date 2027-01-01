@@ -70,7 +70,8 @@ ADOPTION_ACTOR = "system:model-adoption"
 # How long a new model may wait for a class. Rules never look at one that got none in that time.
 CLASS_WITHIN = timedelta(days=30)
 MODELS_A_RUN = 5
-# Of a run's 300 seconds. What's under way then is finished, and nothing more is started.
+# Of a run's 300 seconds. No try is started after that, and none takes longer than that, so new
+# models always have a third of the run.
 CENTERS_A_RUN = 20
 GRANTS_WITHIN_SECONDS = 100
 # With the audit entry, well inside the 100 operations and 2 MB of one Cosmos DB transaction.
@@ -162,9 +163,11 @@ class AdoptionWorker:
             if tried == CENTERS_A_RUN or monotonic() - started >= GRANTS_WITHIN_SECONDS:
                 break
             try:
-                tried += await self._review.finish_access(
-                    self._actor, waiting[center_id], records
-                )
+                # A sync that hangs is given up as a failure. It can be run again at any time.
+                async with asyncio.timeout(GRANTS_WITHIN_SECONDS):
+                    tried += await self._review.finish_access(
+                        self._actor, waiting[center_id], records
+                    )
                 self._no_grant.pop(center_id, None)
             except Exception as error:
                 tried += 1
