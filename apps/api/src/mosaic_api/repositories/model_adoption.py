@@ -48,7 +48,11 @@ class ModelAdoptionRepository(Protocol):
         self, policy: AdoptionPolicy, audit: AuditEvent, fence: LeaseFence
     ) -> None: ...
 
-    async def list_events(self, tenant_id: str) -> list[AvailabilityEvent]: ...
+    async def list_events(
+        self, tenant_id: str, ids: Collection[str]
+    ) -> list[AvailabilityEvent]:
+        """Those of these that exist. Old ones are kept, so nobody reads them all."""
+        ...
 
     async def get_adoption(self, tenant_id: str, adoption_id: str) -> Adoption | None: ...
 
@@ -58,8 +62,9 @@ class ModelAdoptionRepository(Protocol):
         *,
         statuses: Collection[AdoptionStatus],
         cost_center_id: str | None = None,
+        skip: int = 0,
     ) -> list[Adoption]:
-        """The newest first, and at most ``MAX_LISTED_ADOPTIONS``."""
+        """The newest first after ``skip``, and at most ``MAX_LISTED_ADOPTIONS``."""
         ...
 
     async def adoptions_of(self, tenant_id: str, event_id: str) -> list[Adoption]:

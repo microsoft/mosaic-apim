@@ -346,7 +346,7 @@ def decide(
         checks.append(_block("noRoom", f"{center.name} already has as many models as it can."))
     if proposal.rule.mode == "hold":
         checks.append(_hold("ruleHolds", f"The rule {proposal.rule.name} asks first."))
-    elif ClassBound(class_key=class_key, most="hold") in bounds.classes:
+    elif any(item.class_key == class_key and item.most == "hold" for item in bounds.classes):
         checks.append(_hold("classHeld", f"The bounds hold every {class_key} model for approval."))
     if not settings.automation_enabled:
         checks.append(_hold("automationOff", "Adding without asking is off."))
@@ -444,7 +444,8 @@ def with_decision(
 
     updated = adoption.model_copy(
         update={
-            "class_key": model.class_key or adoption.class_key,
+            # Empty if someone took its class away.
+            "class_key": model.class_key or "",
             "input_price": model.input_price,
             "output_price": model.output_price,
             "bounds_revision": bounds_revision,

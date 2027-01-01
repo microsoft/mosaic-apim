@@ -225,7 +225,7 @@ PARTIAL_SCAN_MESSAGE = (
 )
 # Another endpoint is no way out: it doesn't change this one, or move what's published from it.
 _FREE_TO_CHANGE = (
-    f"To change this endpoint's Anthropic settings, {FREE_THE_RULE}, then try again. If a model "
+    f"To change this endpoint's Anthropic settings, {FREE_THE_RULE} try again. If a model "
     "from this endpoint is published, unpublish it to cut all access to it at once."
 )
 _HOST_CONTEXT = AzureResourceContext()

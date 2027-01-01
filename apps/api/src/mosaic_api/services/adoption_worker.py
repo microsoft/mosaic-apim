@@ -5,12 +5,16 @@ writes a cost center, a rule, a bound, a class, a publication, a model or a gate
 it can cause is a group's, for an add with Automatic access that a person already approved and
 whose grant couldn't be made then.
 
-What it finds is created, never replaced, under IDs that come from the model and the cost center. So
-it needs no lease of its own: a second run, or a second worker, finds what's there and makes only
-what's missing. A held add is a proposal, checked again before anything comes of it.
+It takes no lease of its own. A model's event and its adds are saved together, and the adds are only
+ever created, under IDs that come from the model and the cost center. If they take more than one
+save, each replaces the version of the event that the one before it left. So two workers can't both
+finish a model, and the one that's late writes nothing more. A later run goes on with the cost
+centers that matched at first, by the rules those have then. A held add is a proposal, checked again
+before anything comes of it.
 """
 
 import asyncio
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -107,6 +111,8 @@ class AdoptionWorker:
         self._tenant = tenant_id
         self._actor = Actor(object_id=ADOPTION_ACTOR, tenant_id=tenant_id)
         self._clock = clock
+        # Models that failed when they were last looked at. Others go before them.
+        self._failed: set[str] = set()
 
     async def run(self) -> None:
         """Finish what was approved, then look at new models. One failure doesn't stop the rest."""
@@ -167,18 +173,18 @@ class AdoptionWorker:
             book,
             frozenset(item.id for item in budgets),
         )
-        done = failed = 0
-        for model in ready:
-            if done == MODELS_A_RUN:
-                break
+        failed = 0
+        for model, event in ready[:MODELS_A_RUN]:
+            event_id = self._event_id(model)
+            self._failed.discard(event_id)
             try:
-                await self._look_at(model, run)
-                done += 1
+                await self._look_at(model, event, run)
             except _MadeElsewhereError:
                 # The next run finds what's there and goes on from it.
                 logger.info("model_adoption_met_another_run", model_api_id=model.facts.resource.id)
             except Exception as error:
                 failed += 1
+                self._failed.add(event_id)
                 logger.warning(
                     "model_adoption_failed",
                     model_api_id=model.facts.resource.id,
@@ -189,8 +195,8 @@ class AdoptionWorker:
 
     async def _ready(
         self, started_at: datetime, records: GovernedRecords
-    ) -> list[PublishedModel]:
-        """New models to look at now, the oldest first.
+    ) -> list[tuple[PublishedModel, AvailabilityEvent | None]]:
+        """New models to look at now, the oldest first, each with its event if it was started.
 
         Each read happens only if the ones before it left something to look at.
         """
@@ -202,8 +208,13 @@ class AdoptionWorker:
         }
         if not new:
             return []
-        for event in await self._repository.list_events(self._tenant):
-            new.pop(event.id, None)
+        started: dict[str, AvailabilityEvent] = {}
+        for event in await self._repository.list_events(self._tenant, new):
+            if event.state == "started":
+                started[event.id] = event
+            else:
+                del new[event.id]
+        self._failed &= new.keys()
         if not new:
             return []
         left = set(new.values())
@@ -215,66 +226,113 @@ class AdoptionWorker:
         if not found:
             return []
         now = self._clock()
-        return sorted(
+        ready = sorted(
             (
                 item
                 for item in await self._adoption.classified(self._actor, found)
                 # One without a class waits for it, until its time is up.
-                if item.class_set_at is not None or now >= item.created_at + CLASS_WITHIN
+                if item.class_set_at is not None
+                or now >= item.created_at + CLASS_WITHIN
+                or self._event_id(item) in started
             ),
-            key=lambda item: (item.created_at, item.facts.resource.id),
+            key=lambda item: (
+                self._event_id(item) in self._failed, item.created_at, item.facts.resource.id
+            ),
         )
+        return [(item, started.get(self._event_id(item))) for item in ready]
 
     def _event_id(self, model: PublishedModel) -> str:
         return availability_event_id(self._tenant, model.facts.resource.id, model.created_at)
 
-    async def _look_at(self, model: PublishedModel, run: _Run) -> None:
-        if (
+    async def _look_at(
+        self, model: PublishedModel, event: AvailabilityEvent | None, run: _Run
+    ) -> None:
+        if event is None and (
             model.class_set_at is None
             or model.class_set_at > model.created_at + CLASS_WITHIN
         ):
-            event = self._event(model, run, "expired")
+            expired = self._event(model, run, "expired")
             await self._create(
-                [event], "modelAdoption.expired", event.id, {"modelApiId": event.resource.id}
+                [expired], "modelAdoption.expired", expired.id, {"modelApiId": expired.resource.id}
             )
             return
         [facts] = await self._adoption.priced(self._tenant, [model])
         event_id = self._event_id(model)
-        # A run that stopped halfway left these.
-        adds = await self._repository.adoptions_of(self._tenant, event_id)
-        made = {item.cost_center_id for item in adds}
-        unsaved: list[Adoption] = []
+        # Once it was started, only the cost centers that matched then are still to come.
+        left = None if event is None else set(event.waiting)
+        adds: list[Adoption] = []
         for policy in run.policies:
             center = run.book.get(policy.cost_center_id)
-            if center is None or center.id in made:
+            if center is None or (left is not None and center.id not in left):
                 continue
             add = await self._proposed(event_id, model, facts, policy, center, run)
-            if add is None:
-                continue
-            adds.append(add)
-            unsaved.append(add)
-            if len(unsaved) == ADDS_A_SAVE:
-                await self._save_adds(event_id, unsaved)
-                unsaved = []
-        if unsaved:
-            await self._save_adds(event_id, unsaved)
-        blocked = sum(item.status == AdoptionStatus.BLOCKED for item in adds)
-        event = self._event(
-            model, run, "evaluated", class_key=facts.class_key,
-            held=len(adds) - blocked, blocked=blocked,
+            if add is not None:
+                adds.append(add)
+        await self._save(
+            event or self._event(model, run, "started", class_key=facts.class_key), adds
+        )
+
+    async def _save(self, event: AvailabilityEvent, adds: Sequence[Adoption]) -> None:
+        """Save the adds and the event together, so neither is ever there without the other.
+
+        What doesn't fit in one save goes into the next. Each replaces the version of the event
+        that the one before it left. So a worker that decided earlier can't add to it later.
+        """
+
+        saves = [adds[at : at + ADDS_A_SAVE] for at in range(0, len(adds), ADDS_A_SAVE)] or [[]]
+        for number, now_saved in enumerate(saves, start=1):
+            waiting = [item.cost_center_id for later in saves[number:] for item in later]
+            if waiting:
+                await self._save_part(event, now_saved, waiting)
+                event = await self._started(event.id, waiting)
+            else:
+                await self._save_last(event, now_saved)
+
+    async def _save_part(
+        self, event: AvailabilityEvent, adds: Sequence[Adoption], waiting: list[str]
+    ) -> None:
+        await self._create(
+            [*adds, event.model_copy(update={"waiting": waiting, "updated_at": self._clock()})],
+            "modelAdoption.proposed",
+            event.id,
+            {"modelApiId": event.resource.id, "classKey": event.class_key, **_centers(adds)},
+        )
+
+    async def _started(self, event_id: str, waiting: list[str]) -> AvailabilityEvent:
+        found = await self._repository.list_events(self._tenant, [event_id])
+        if not found or found[0].state != "started" or found[0].waiting != waiting:
+            raise _MadeElsewhereError
+        return found[0]
+
+    async def _save_last(self, event: AvailabilityEvent, adds: Sequence[Adoption]) -> None:
+        # Someone may have decided on those an earlier save made, and then nobody waits for them.
+        earlier = (
+            await self._repository.adoptions_of(self._tenant, event.id) if event.etag else []
+        )
+        count = Counter(item.status for item in (*earlier, *adds))
+        held, blocked = count[AdoptionStatus.HELD], count[AdoptionStatus.BLOCKED]
+        now = self._clock()
+        done = event.model_copy(
+            update={
+                "state": "evaluated",
+                "waiting": [],
+                "held": held,
+                "blocked": blocked,
+                "evaluated_at": now,
+                "updated_at": now,
+            }
         )
         await self._create(
-            [event],
+            [*adds, done],
             "modelAdoption.evaluated",
             event.id,
             {
                 "modelApiId": event.resource.id,
                 "classKey": event.class_key,
-                "held": event.held,
-                "blocked": event.blocked,
                 "boundsRevision": event.bounds_revision,
+                **_centers(adds),
             },
-            [_notice(event)] if adds else [],
+            [_notice(done)] if held or blocked else [],
         )
 
     async def _create(
@@ -351,21 +409,6 @@ class AdoptionWorker:
         )
         return with_history(add, now, ADOPTION_ACTOR, str(add.status))
 
-    async def _save_adds(self, event_id: str, adds: Sequence[Adoption]) -> None:
-        await self._create(
-            adds,
-            "modelAdoption.proposed",
-            event_id,
-            {
-                "modelApiId": adds[0].resource.id,
-                "classKey": adds[0].class_key,
-                **{
-                    str(status): [item.cost_center_id for item in adds if item.status == status]
-                    for status in (AdoptionStatus.HELD, AdoptionStatus.BLOCKED)
-                },
-            },
-        )
-
     def _event(
         self,
         model: PublishedModel,
@@ -373,8 +416,6 @@ class AdoptionWorker:
         state: str,
         *,
         class_key: str | None = None,
-        held: int = 0,
-        blocked: int = 0,
     ) -> AvailabilityEvent:
         now = self._clock()
         return AvailabilityEvent.model_validate(
@@ -393,10 +434,17 @@ class AdoptionWorker:
                 "class_set_at": model.class_set_at if class_key else None,
                 "bounds_revision": run.settings.revision,
                 "evaluated_at": now,
-                "held": held,
-                "blocked": blocked,
             }
         )
+
+
+def _centers(adds: Sequence[Adoption]) -> dict[str, list[str]]:
+    """The cost centers in one save, for its audit entry."""
+
+    return {
+        str(status): [item.cost_center_id for item in adds if item.status == status]
+        for status in (AdoptionStatus.HELD, AdoptionStatus.BLOCKED)
+    }
 
 
 def _count(number: int) -> str:

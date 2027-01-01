@@ -126,7 +126,8 @@ Adding without asking, and rules that contacts write, can't be turned on yet.
 
 - A model is new if it was published after you last turned it on. If you turn it off and on again, the models published
   in between don't count.
-- A new model waits 30 days for a class. If it has none by then, no rule ever looks at it. You can still add it to a
+- A new model waits 30 days for a class. If it has none by then, no rule ever looks at it. Giving it another class
+  counts as giving it one that day. You can still add it to a
   cost center by hand.
 - Each new model is looked at once, with the rules that are on at that moment. One you write later doesn't reach back.
 - If a model is published within about a second of turning it on, it can be taken for old, or for new. Add it by hand,
@@ -215,7 +216,7 @@ Routes are under `/api/v1/model-adoption` and need the administrator role.
 | `GET /policies` | Every cost center's rules |
 | `GET`, `PUT`, `DELETE /policies/{costCenterId}` | One cost center's rules |
 | `POST /policies/{costCenterId}/preview` | What the rules you send would do now. Saves nothing |
-| `GET /adoptions` | New models that rules matched, the newest first and 500 at most. Without `status`, those that are `held` or `blocked`. `costCenterId` narrows it to one cost center |
+| `GET /adoptions` | New models that rules matched, the newest first and 500 at most. Without `status`, those that are `held` or `blocked`. `costCenterId` narrows it to one cost center. For the next 500, send `skip=500` |
 | `GET /adoptions/{id}` | One of them |
 | `POST /adoptions/{id}/check` | Decide again with today's prices, bounds and class, and save the result |
 | `POST /adoptions/{id}/approve` | Add the model to the cost center, if it's still what `expectedDigest` stands for |

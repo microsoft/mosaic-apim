@@ -79,11 +79,13 @@ class InMemoryModelAdoptionRepository:
         self.records.pop((policy.tenant_id, policy.id), None)
         self.audit_events[audit.id] = audit
 
-    async def list_events(self, tenant_id: str) -> list[AvailabilityEvent]:
+    async def list_events(
+        self, tenant_id: str, ids: Collection[str]
+    ) -> list[AvailabilityEvent]:
         return [
             item.model_copy(deep=True)
-            for (tenant, _), item in sorted(self.records.items())
-            if tenant == tenant_id and isinstance(item, AvailabilityEvent)
+            for (tenant, key), item in sorted(self.records.items())
+            if tenant == tenant_id and key in ids and isinstance(item, AvailabilityEvent)
         ]
 
     def _adoptions(self, tenant_id: str) -> list[Adoption]:
@@ -104,12 +106,13 @@ class InMemoryModelAdoptionRepository:
         *,
         statuses: Collection[AdoptionStatus],
         cost_center_id: str | None = None,
+        skip: int = 0,
     ) -> list[Adoption]:
         return [
             item
             for item in self._adoptions(tenant_id)
             if item.status in statuses and cost_center_id in {None, item.cost_center_id}
-        ][:MAX_LISTED_ADOPTIONS]
+        ][skip : skip + MAX_LISTED_ADOPTIONS]
 
     async def adoptions_of(self, tenant_id: str, event_id: str) -> list[Adoption]:
         return [item for item in self._adoptions(tenant_id) if item.event_id == event_id]

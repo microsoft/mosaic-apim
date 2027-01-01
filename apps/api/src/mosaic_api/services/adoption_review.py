@@ -102,11 +102,15 @@ class AdoptionReviewService:
         *,
         statuses: Collection[AdoptionStatus] = (),
         cost_center_id: str | None = None,
+        skip: int = 0,
     ) -> list[Adoption]:
         """The newest first. Without a status, those that still wait for someone."""
 
         return await self._repository.list_adoptions(
-            actor.tenant_id, statuses=statuses or OPEN_ADOPTIONS, cost_center_id=cost_center_id
+            actor.tenant_id,
+            statuses=statuses or OPEN_ADOPTIONS,
+            cost_center_id=cost_center_id,
+            skip=skip,
         )
 
     async def get(self, actor: Actor, adoption_id: str) -> Adoption:

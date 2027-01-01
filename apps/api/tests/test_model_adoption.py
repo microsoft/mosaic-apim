@@ -146,8 +146,8 @@ class Desk(Estate):
             audit(),
         )
 
-    async def classify(self, key: str) -> None:
-        """Give every published model the class."""
+    async def classify(self, key: str | None = None) -> None:
+        """Give every published model the class, or none."""
 
         current = await self.classes.get(ACTOR)
         await self.classes.save(
@@ -163,6 +163,7 @@ class Desk(Estate):
                             "model_created_at": model.created_at,
                         }
                         for model in await self.gateways.list_model_apis(TENANT)
+                        if key is not None
                     ],
                 }
             ),

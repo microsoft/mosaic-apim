@@ -189,7 +189,14 @@ class Bench(Desk):
         return await self.store.list_adoptions(TENANT, statuses=EVERY)
 
     async def events(self) -> list[AvailabilityEvent]:
-        return await self.store.list_events(TENANT)
+        """Every one, also of a model that was removed since."""
+
+        kept = (
+            self.store.records
+            if isinstance(self.store, InMemoryModelAdoptionRepository)
+            else self.cosmos.containers["desired"].items
+        )
+        return await self.store.list_events(TENANT, [item for _, item in kept])
 
     def audits(self) -> list[Any]:
         """The worker's and the review's entries, as either store keeps them."""
@@ -385,7 +392,7 @@ async def test_two_workers_at_once_make_nothing_twice(bench: Bench) -> None:
     await bench.another_worker().run()
     assert len(await bench.adds()) == 3
     assert len(await bench.events()) == len(bench.notices()) == 1
-    assert Counter(item["action"] for item in bench.audits())["modelAdoption.proposed"] == 1
+    assert Counter(item["action"] for item in bench.audits())["modelAdoption.evaluated"] == 1
 
 
 # -- waiting for a class -------------------------------------------------------------------------
@@ -614,7 +621,8 @@ async def test_many_cost_centers_take_several_saves_and_one_notice(bench: Bench)
 
     bench.store.record = noted  # type: ignore[method-assign]
     await bench.worker.run()
-    assert sizes == [ADDS_A_SAVE, ADDS_A_SAVE, 15, 1]
+    # Each with the event.
+    assert sizes == [ADDS_A_SAVE + 1, ADDS_A_SAVE + 1, 15 + 1]
     assert len(await bench.adds()) == 95
     [event] = await bench.events()
     assert event.held == 95 and len(bench.notices()) == 1
@@ -636,7 +644,9 @@ async def test_a_run_that_stopped_halfway_is_finished_by_the_next(bench: Bench) 
     bench.store.record = once  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="1 new models"):
         await bench.worker.run()
-    assert len(await bench.adds()) == ADDS_A_SAVE and await bench.events() == []
+    [event] = await bench.events()
+    assert len(await bench.adds()) == ADDS_A_SAVE
+    assert (event.state, len(event.waiting), bench.notices()) == ("started", 10, [])
     first = {item.id: item.created_at for item in await bench.adds()}
     bench.now += MINUTE
     await bench.worker.run()
@@ -644,7 +654,120 @@ async def test_a_run_that_stopped_halfway_is_finished_by_the_next(bench: Bench) 
     assert len(adds) == 50 and len(bench.notices()) == 1
     assert {item.id: item.created_at for item in adds if item.id in first} == first
     [event] = await bench.events()
-    assert event.held == 50
+    assert (event.state, event.waiting, event.held) == ("evaluated", [], 50)
+    await bench.worker.run()
+    assert len(await bench.adds()) == 50 and len(bench.notices()) == 1
+
+
+async def stopped_halfway(bench: Bench) -> None:
+    """Fifty cost centers match, and the store fails after the first save."""
+
+    await bench.centers(50)
+    await bench.publish(1)
+    await bench.classify("small")
+    record, calls = bench.store.record, 0
+
+    async def once(*args: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("the store is gone")
+        await record(*args)
+
+    bench.store.record = once  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="1 new models"):
+        await bench.worker.run()
+    bench.store.record = record  # type: ignore[method-assign]
+    bench.now += MINUTE
+
+
+async def test_finishing_later_keeps_to_the_cost_centers_that_matched(bench: Bench) -> None:
+    await stopped_halfway(bench)
+    [event] = await bench.events()
+    removed = event.waiting[0]
+    # One that had no rules then, and one whose rules were turned off since.
+    await bench.rules_for(CENTER)
+    await bench.rules_for(removed, enabled=False)
+    await bench.worker.run()
+    found = {item.cost_center_id for item in await bench.adds()}
+    assert len(found) == 49 and not {CENTER, removed} & found
+    [event] = await bench.events()
+    assert (event.state, event.held, len(bench.notices())) == ("evaluated", 49, 1)
+
+
+@pytest.mark.parametrize("late", ["noClassInTime", "noClass", "anotherClass"])
+async def test_what_was_started_is_finished_and_never_expires(bench: Bench, late: str) -> None:
+    await stopped_halfway(bench)
+    if late != "noClassInTime":
+        bench.now += 31 * DAY
+    await bench.classify(*(["standard"] if late == "anotherClass" else []))
+    await bench.worker.run()
+    [event] = await bench.events()
+    # The rest no longer match. The forty that did are told about.
+    assert (event.state, event.held, event.class_key) == ("evaluated", ADDS_A_SAVE, "small")
+    assert len(await bench.adds()) == ADDS_A_SAVE and len(bench.notices()) == 1
+
+
+async def test_a_worker_that_finishes_in_the_middle_of_another_makes_nothing_twice(
+    bench: Bench,
+) -> None:
+    """The second takes the rest over between the first one's two saves."""
+
+    await bench.centers(50)
+    await bench.publish(1)
+    await bench.classify("small")
+    record, calls = bench.store.record, 0
+
+    async def taken_over(*args: Any) -> None:
+        nonlocal calls
+        calls += 1
+        await record(*args)
+        if calls == 1:
+            await bench.another_worker().run()
+
+    bench.store.record = taken_over  # type: ignore[method-assign]
+    await bench.worker.run()
+    [event] = await bench.events()
+    assert (event.state, event.held) == ("evaluated", 50)
+    assert len(await bench.adds()) == 50 and len(bench.notices()) == 1
+    assert calls == 2
+
+
+async def test_what_was_decided_before_the_rest_was_saved_waits_for_nobody(bench: Bench) -> None:
+    await stopped_halfway(bench)
+    for add in await bench.adds():
+        await bench.review.dismiss(ACTOR, add.id, AdoptionDismissal())
+    [event] = await bench.events()
+    for center in event.waiting:
+        await bench.rules_for(center, enabled=False)
+    await bench.worker.run()
+    [event] = await bench.events()
+    assert (event.state, event.held, event.blocked) == ("evaluated", 0, 0)
+    assert bench.notices() == []
+
+
+async def test_a_worker_with_older_rules_adds_nothing_once_it_is_finished(bench: Bench) -> None:
+    """It read rules that match. The other read none, and was done first."""
+
+    await bench.rules_for(CENTER)
+    await bench.publish(1)
+    await bench.classify("small")
+    record = bench.store.record
+    met = False
+
+    async def after_the_other(*args: Any) -> None:
+        nonlocal met
+        if not met:
+            met = True
+            await bench.rules_for(CENTER, enabled=False)
+            await bench.another_worker().run()
+        await record(*args)
+
+    bench.store.record = after_the_other  # type: ignore[method-assign]
+    await bench.worker.run()
+    [event] = await bench.events()
+    assert (event.state, event.held) == ("evaluated", 0)
+    assert await bench.adds() == [] and bench.notices() == []
 
 
 async def test_a_model_that_fails_does_not_stop_the_others(bench: Bench) -> None:
@@ -660,9 +783,21 @@ async def test_a_model_that_fails_does_not_stop_the_others(bench: Bench) -> None
         return await priced(tenant_id, models)
 
     bench.rules.priced = failing  # type: ignore[method-assign]
+    tried: list[str] = []
+
+    async def counted(tenant_id: str, models: Any) -> Any:
+        tried.append(models[0].facts.resource.id)
+        return await failing(tenant_id, models)
+
+    bench.rules.priced = counted  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="5 new models"):
         await bench.worker.run()
-    # Not even when as many as one run looks at fail every time.
+    # A run stops after as many as it may look at, whatever came of them.
+    assert set(tried) == broken and await bench.events() == []
+    with pytest.raises(RuntimeError, match="4 new models"):
+        await bench.worker.run()
+    # Those that failed go last, so they never keep a newer one waiting.
+    assert tried[5] == fine and len(tried) == 10
     assert [item.resource.id for item in await bench.events()] == [fine]
     bench.rules.priced = priced  # type: ignore[method-assign]
     await bench.worker.run()
@@ -727,6 +862,9 @@ async def test_the_list_is_the_newest_of_what_was_asked_for(bench: Bench) -> Non
     )
     found = await bench.review.list_adoptions(ACTOR)
     assert len(found) == 500 and [item.id for item in found[:2]] == ["add-901", "add-519"]
+    rest = await bench.review.list_adoptions(ACTOR, skip=500)
+    assert [item.id for item in rest] == [f"add-{number:03}" for number in range(20, -1, -1)]
+    assert await bench.review.list_adoptions(ACTOR, skip=521) == []
     [other] = await bench.review.list_adoptions(ACTOR, cost_center_id="other")
     assert other.id == "add-901"
     [gone] = await bench.review.list_adoptions(ACTOR, statuses=[AdoptionStatus.DISMISSED])
@@ -775,13 +913,11 @@ async def test_the_audit_says_what_was_held_without_the_names_people_typed(bench
     await bench.publish(1)
     await bench.classify("small")
     await bench.worker.run()
-    proposed, evaluated = bench.audits()[before:]
-    assert proposed["action"] == "modelAdoption.proposed"
-    assert proposed["details"]["held"] == [CENTER] and proposed["details"]["blocked"] == []
-    assert evaluated["action"] == "modelAdoption.evaluated"
-    assert (evaluated["details"]["held"], evaluated["details"]["classKey"]) == (1, "small")
-    assert {item["actorObjectId"] for item in (proposed, evaluated)} == {ADOPTION_ACTOR}
-    assert "Private words" not in str((proposed, evaluated))
+    [entry] = bench.audits()[before:]
+    assert entry["action"] == "modelAdoption.evaluated"
+    assert entry["details"]["held"] == [CENTER] and entry["details"]["blocked"] == []
+    assert entry["details"]["classKey"] == "small"
+    assert entry["actorObjectId"] == ADOPTION_ACTOR and "Private words" not in str(entry)
 
 
 @pytest.mark.parametrize("who", ["preview", "worker"])
@@ -864,6 +1000,23 @@ async def test_a_model_whose_class_the_rule_no_longer_covers_is_blocked(bench: B
     await bench.classify("standard")
     checked = await bench.review.check(ACTOR, add.id)
     assert checked.status == "blocked" and checked.class_key == "standard"
+    assert [item.code for item in checked.checks if item.result == "block"] == ["classChanged"]
+    await bench.classify("small")
+    assert (await bench.review.check(ACTOR, add.id)).digest == add.digest
+
+
+@pytest.mark.parametrize("mode", ["hold", "add"])
+async def test_a_model_whose_class_was_taken_away_is_blocked_without_one(
+    bench: Bench, mode: str
+) -> None:
+    await bench.rules_for(CENTER, rule(mode=mode))
+    await bench.publish(1)
+    await bench.classify("small")
+    await bench.worker.run()
+    [add] = await bench.adds()
+    await bench.classify()
+    checked = await bench.review.check(ACTOR, add.id)
+    assert (checked.status, checked.class_key) == ("blocked", "")
     assert [item.code for item in checked.checks if item.result == "block"] == ["classChanged"]
     await bench.classify("small")
     assert (await bench.review.check(ACTOR, add.id)).digest == add.digest

@@ -51,8 +51,16 @@ class CosmosModelAdoptionRepository(CosmosRepositoryBase):
             fence=fence,
         )
 
-    async def list_events(self, tenant_id: str) -> list[AvailabilityEvent]:
-        return await self._query(AvailabilityEvent, tenant_id, "modelAvailabilityEvent")
+    async def list_events(
+        self, tenant_id: str, ids: Collection[str]
+    ) -> list[AvailabilityEvent]:
+        return await self._query(
+            AvailabilityEvent,
+            tenant_id,
+            "modelAvailabilityEvent",
+            " AND ARRAY_CONTAINS(@ids, c.id)",
+            [{"name": "@ids", "value": sorted(ids)}],
+        )
 
     async def get_adoption(self, tenant_id: str, adoption_id: str) -> Adoption | None:
         return await self._read(Adoption, tenant_id, adoption_id, "modelAdoption")
@@ -63,13 +71,14 @@ class CosmosModelAdoptionRepository(CosmosRepositoryBase):
         *,
         statuses: Collection[AdoptionStatus],
         cost_center_id: str | None = None,
+        skip: int = 0,
     ) -> list[Adoption]:
         extra = " AND ARRAY_CONTAINS(@statuses, c.status)"
         parameters = [{"name": "@statuses", "value": sorted(statuses)}]
         if cost_center_id is not None:
             extra += " AND c.costCenterId = @costCenterId"
             parameters.append({"name": "@costCenterId", "value": cost_center_id})
-        extra += f" ORDER BY c.createdAt DESC OFFSET 0 LIMIT {MAX_LISTED_ADOPTIONS}"
+        extra += f" ORDER BY c.createdAt DESC OFFSET {skip:d} LIMIT {MAX_LISTED_ADOPTIONS}"
         return await self._query(Adoption, tenant_id, "modelAdoption", extra, parameters)
 
     async def adoptions_of(self, tenant_id: str, event_id: str) -> list[Adoption]:

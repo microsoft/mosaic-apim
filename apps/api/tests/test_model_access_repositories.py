@@ -142,6 +142,9 @@ class Container:
         if (clause := " AND ARRAY_CONTAINS(@statuses, c.status)") in rest:
             rest = rest.replace(clause, "")
             found = [item for item in found if item["status"] in values["@statuses"]]
+        if (clause := " AND ARRAY_CONTAINS(@ids, c.id)") in rest:
+            rest = rest.replace(clause, "")
+            found = [item for item in found if item["id"] in values["@ids"]]
         for name in ("costCenterId", "eventId"):
             if (clause := f" AND c.{name} = @{name}") in rest:
                 rest = rest.replace(clause, "")
@@ -149,10 +152,12 @@ class Container:
         if (clause := " AND c.accessSynced = false") in rest:
             rest = rest.replace(clause, "")
             found = [item for item in found if item["accessSynced"] is False]
-        if newest := re.fullmatch(r" ORDER BY c\.createdAt DESC OFFSET 0 LIMIT (\d+)", rest):
+        if newest := re.fullmatch(
+            r" ORDER BY c\.createdAt DESC OFFSET (\d+) LIMIT (\d+)", rest
+        ):
             rest = ""
             found.sort(key=lambda item: item["createdAt"], reverse=True)
-            found = found[: int(newest[1])]
+            found = found[int(newest[1]) :][: int(newest[2])]
         if rest:
             raise NotImplementedError(query)
         for document in found:

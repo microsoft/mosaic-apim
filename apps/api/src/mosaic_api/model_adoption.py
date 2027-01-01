@@ -325,13 +325,15 @@ class AvailabilityEvent(Entity):
     model_name: str
     publication_id: str
     provider: ModelProvider | None = None
-    # ``expired``: nobody gave it a class in time, so no rule ever looks at it.
-    state: Literal["evaluated", "expired"]
+    # ``started``: more cost centers matched than one save takes, and ``waiting`` names those still
+    # to come. ``expired``: nobody gave it a class in time, so no rule ever looks at it.
+    state: Literal["started", "evaluated", "expired"]
+    waiting: list[str] = Field(default_factory=list)
     class_key: str | None = None
     class_set_at: datetime | None = None
     bounds_revision: int = Field(ge=0)
     evaluated_at: datetime
-    # How many cost centers' rules came to each.
+    # How many cost centers had it in each state when the last of them was saved.
     held: int = Field(default=0, ge=0)
     blocked: int = Field(default=0, ge=0)
     added: int = Field(default=0, ge=0)
