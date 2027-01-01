@@ -419,11 +419,15 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
   )
   const labels = useMemo(() => new Map(resources.map((item) => [item.key, item.label])), [resources])
 
+  const limitDraftRef = useRef(limitDraft)
+  useLayoutEffect(() => { limitDraftRef.current = limitDraft })
   useEffect(() => {
     if (!data) return
     const keepDraft = limitsLoadedId.current === data.id && previousLimitSection.current === section && section === 'limits'
     const previousBaseline = limitsBaseline.current
-    setLimitEdit((current) => keepDraft && JSON.stringify(current.items) !== JSON.stringify(previousBaseline)
+    // A limit that's still being entered counts too. Added to a newer list, it could replace one it never showed.
+    const entering = JSON.stringify(limitDraftRef.current) !== JSON.stringify(emptyLimitDraft)
+    setLimitEdit((current) => keepDraft && (entering || JSON.stringify(current.items) !== JSON.stringify(previousBaseline))
       ? current : { items: data.limits, version: data.limitsVersion })
     if (!keepDraft) {
       setLimitDraft(emptyLimitDraft)

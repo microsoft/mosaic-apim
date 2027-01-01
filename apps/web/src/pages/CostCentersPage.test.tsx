@@ -646,6 +646,38 @@ describe('Cost centers pages', () => {
     await waitFor(() => expect(api.updateCostCenterLimits.mock.calls[2]).toEqual(['cc-general', [approved], 'approved']))
   })
 
+  it('keeps the version while a limit is still being entered', async () => {
+    const user = userEvent.setup()
+    api.getCostCenter.mockResolvedValue({ ...general, limitsVersion: 'opened' })
+    const { queryClient } = renderRoute('/cost-centers/cc-general?tab=limits')
+    await user.selectOptions(await screen.findByLabelText('Resource'), 'modelApi:model-1')
+    await user.type(screen.getByLabelText('Tokens per minute'), '1000')
+
+    // An approval adds a limit for the same model before this one is added to the list.
+    api.getCostCenter.mockResolvedValue({ ...general, limitsVersion: 'approved', limits: [
+      { resource: { kind: 'modelApi', id: 'model-1' }, person: null, pool: { monthlyTokens: 700, monthlyCalls: null } },
+    ] })
+    await act(() => queryClient.refetchQueries({ queryKey: ['cost-centers', 'cc-general'] }))
+    await user.click(screen.getByRole('button', { name: 'Add limit' }))
+    await user.click(screen.getByRole('button', { name: 'Save limits' }))
+    await waitFor(() => expect(api.updateCostCenterLimits).toHaveBeenCalledOnce())
+    expect(api.updateCostCenterLimits.mock.calls[0][2]).toBe('opened')
+  })
+
+  it('reads the latest access after a refused save, so opening the form again helps', async () => {
+    const user = userEvent.setup()
+    const shown = { ...readyCostCenter, resourceAccessVersion: 'opened' }
+    api.getCostCenter.mockResolvedValue(shown)
+    api.updateCostCenter.mockRejectedValue(new ApiError('Read it again.', 409, { message: '', details: { reason: 'resourceAccessChanged' } }))
+    renderRoute(`/cost-centers/${readyCostCenter.id}?mode=edit`)
+    await user.type(await screen.findByLabelText('Name'), ' two')
+    const before = api.getCostCenter.mock.calls.length
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(await screen.findByText(/Someone changed this cost center’s access/)).toBeVisible()
+    await waitFor(() => expect(api.getCostCenter.mock.calls.length).toBeGreaterThan(before))
+    expect(screen.getByLabelText('Name')).toHaveValue(`${readyCostCenter.name} two`)
+  })
+
   it('adds a pool-only limit and refuses an empty limit', async () => {
     const user = userEvent.setup()
     renderRoute('/cost-centers/cc-general?tab=limits')

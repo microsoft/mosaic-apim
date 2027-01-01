@@ -533,6 +533,9 @@ administrator [approved](model-adoption.md#approve-a-held-model), send the versi
 `409` with the `reason` `limitsChanged` or `resourceAccessChanged`, and nothing is saved. Each version covers only its own
 list, in any order. If you leave it out, the list is replaced whatever it holds.
 
+Every `PATCH` of a cost center also makes its group's grants match its access, whatever it changes. If that fails, the change
+is saved and the answer is an error with `savedCostCenterId`. Saving again tries the grants again.
+
 Cost-center creation requests have their own routes and never stand in for resource grants:
 
 | Method | Route under `/api/v1` | Purpose |

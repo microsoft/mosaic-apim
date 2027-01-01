@@ -624,6 +624,22 @@ async def test_limits_are_saved_only_over_the_version_they_started_from(client: 
     assert ok(client.get("/api/v1/cost-centers"))[0]["limitsVersion"]
 
 
+async def test_any_save_makes_the_groups_grants_again(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save whose sync failed has saved the list. Saving the form again has to repair it."""
+
+    center, synced = ready(client), list[str]()
+
+    async def sync(_actor: Any, center_id: str) -> list[Entitlement]:
+        synced.append(center_id)
+        return []
+
+    monkeypatch.setattr(client.app.state.entitlement_service, "sync_cost_center_access", sync)
+    ok(client.patch(f"/api/v1/cost-centers/{center['id']}", json={"name": "Renamed"}))
+    assert synced == [center["id"]]
+
+
 def test_the_version_of_access_names_what_it_holds_in_any_order() -> None:
     def center(*access: tuple[str, str]) -> CostCenter:
         return CostCenter.model_validate(

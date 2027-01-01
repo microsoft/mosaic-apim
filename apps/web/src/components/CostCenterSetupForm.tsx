@@ -236,6 +236,10 @@ export function CostCenterEditor({ costCenter, onCancel, onSaved }: {
         setSavedCenterId(id)
         void queryClient.invalidateQueries({ queryKey: ['cost-centers'] })
       }
+      // Opening the form again then starts from the latest access.
+      if (error instanceof ApiError && error.body?.details?.reason === 'resourceAccessChanged') {
+        void queryClient.invalidateQueries({ queryKey: ['cost-centers'] })
+      }
     },
   })
   const reason = save.error instanceof ApiError ? save.error.body?.details?.reason : undefined

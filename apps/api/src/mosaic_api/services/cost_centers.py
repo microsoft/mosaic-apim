@@ -546,8 +546,8 @@ class CostCenterService:
         try:
             if request.group_setup is not None:
                 await self._directory_groups.setup_group(actor, cost_center_id, request.group_setup)
-            if "resource_access" in changes:
-                await self._entitlements.sync_cost_center_access(actor, cost_center_id)
+            # Whatever was changed. If an earlier sync failed, saving again is how it's repaired.
+            await self._entitlements.sync_cost_center_access(actor, cost_center_id)
         except DomainError as exc:
             exc.details.update({"savedCostCenterId": cost_center_id})
             raise
