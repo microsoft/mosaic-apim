@@ -10,6 +10,8 @@ Custom centers require a verified dedicated Entra group. General is exempt by it
 Neither a legacy local ``groupId`` nor a default preference proves custom-center membership.
 """
 
+import hashlib
+import json
 import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime
@@ -481,6 +483,21 @@ class CostCenterCreate(MosaicModel):
     _validate_resource_access = field_validator("resource_access")(_unique_resource_access)
 
 
+def _list_version(items: Iterable[MosaicModel]) -> str:
+    """Names what a list holds, whatever the order. Worked out when it's read, and never stored."""
+
+    found = sorted(json.dumps(item.model_dump(mode="json"), sort_keys=True) for item in items)
+    return hashlib.sha256("\n".join(found).encode()).hexdigest()
+
+
+def limits_version(center: CostCenter) -> str:
+    return _list_version(center.limits)
+
+
+def resource_access_version(center: CostCenter) -> str:
+    return _list_version(center.resource_access)
+
+
 class CostCenterUpdate(MosaicModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     code: str | None = Field(default=None, min_length=1, max_length=64)
@@ -494,6 +511,9 @@ class CostCenterUpdate(MosaicModel):
     resource_access: list[CostCenterResourceAccess] | None = Field(
         default=None, max_length=MAX_RESOURCE_ACCESS
     )
+    # The ``resourceAccessVersion`` that ``resourceAccess`` started from. If it's left out, the list
+    # is replaced whatever it holds now.
+    expected_resource_access_version: str | None = Field(default=None, max_length=128)
 
     @field_validator("resource_access")
     @classmethod
@@ -517,6 +537,8 @@ class CostCenterLimitsUpdate(MosaicModel):
     """Replaces every limit a cost center sets."""
 
     limits: list[CostCenterLimit] = Field(default_factory=list, max_length=MAX_LIMITS)
+    # The ``limitsVersion`` these started from. If it's left out, they replace whatever is there.
+    expected_version: str | None = Field(default=None, max_length=128)
 
     @model_validator(mode="after")
     def validate_unique(self) -> Self:

@@ -11,9 +11,12 @@ from mosaic_api.cost_centers import (
     CostCenterLimit,
     CostCenterLimitsUpdate,
     CostCenterResourceAccess,
+    CostCenterUpdate,
     PersonLimits,
     PooledQuota,
     exact_resource_key,
+    limits_version,
+    resource_access_version,
 )
 from mosaic_api.domain import EntitlementResource, ModelAccessSettings, Publication
 from mosaic_api.errors import ConflictError, UpstreamError
@@ -435,6 +438,31 @@ async def test_limits_saved_during_an_approval_do_not_take_its_limit_away(
     after = await center(bench)
     assert [item.resource for item in after.limits] == [add.resource]
     assert after.access_mode_for(add.resource) == "requestOnly"
+
+
+async def test_a_page_opened_before_an_approval_cannot_undo_it(bench: Bench) -> None:
+    add = await held(bench)
+    opened = await center(bench)
+    await approve(bench, add)
+    approved = await center(bench)
+    with pytest.raises(ConflictError) as limits:
+        await bench.cost_centers.set_limits(
+            ACTOR,
+            CENTER,
+            CostCenterLimitsUpdate(limits=[], expected_version=limits_version(opened)),
+        )
+    with pytest.raises(ConflictError) as access:
+        await bench.cost_centers.update_cost_center(
+            ACTOR,
+            CENTER,
+            CostCenterUpdate(
+                resource_access=[], expected_resource_access_version=resource_access_version(opened)
+            ),
+        )
+    assert [item.value.details["reason"] for item in (limits, access)] == [
+        "limitsChanged", "resourceAccessChanged",
+    ]
+    assert await center(bench) == approved
 
 
 async def test_an_edit_that_adds_the_model_wins(bench: Bench) -> None:

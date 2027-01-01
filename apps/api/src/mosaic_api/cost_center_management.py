@@ -99,6 +99,9 @@ def directory_operation_view(
 
 class CostCenterManagementView(CostCenterView):
     poc_revision: str | None = None
+    # What each list holds, to send back with a save that started from it.
+    limits_version: str | None = None
+    resource_access_version: str | None = None
     # Detail only. Listing centers does not fan out into Graph or operation history.
     directory_operations: list[CostCenterDirectoryOperationView] = Field(default_factory=list)
 

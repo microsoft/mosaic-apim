@@ -503,7 +503,7 @@ success. Inspect the returned operation state, propagation warnings, and pending
 | Method | Route under `/api/v1` | Purpose |
 | --- | --- | --- |
 | GET, POST | `/cost-centers` | List centers and setup state, or save a center |
-| GET, PATCH, DELETE | `/cost-centers/{id}` | Read/update a center, or delete it subject to reference guards |
+| GET, PATCH, DELETE | `/cost-centers/{id}` | Read/update a center, or delete it subject to reference guards. `resourceAccess` replaces the list, over the `resourceAccessVersion` that was read |
 | GET | `/cost-centers/group-capabilities` | Read the separately consented directory capabilities |
 | GET | `/cost-centers/{id}/directory-members` | Page through the real group's direct Entra members |
 | PUT, DELETE | `/cost-centers/{id}/directory-members/{objectId}` | Add/remove a direct relationship through a durable directory operation |
@@ -512,7 +512,7 @@ success. Inspect the returned operation state, propagation warnings, and pending
 | POST | `/cost-centers/{id}/directory-operations/{operationId}/retry` | Explicitly retry a known-safe failure |
 | POST | `/cost-centers/{id}/directory-operations/{operationId}/recover` | Reconcile an uncertain external outcome rather than blindly replay it |
 | POST | `/cost-centers/{id}/recheck` | Explicitly recheck affected individual-grant/key eligibility |
-| PUT | `/cost-centers/{id}/limits` | Replace default limits and pooled quotas for exact resources |
+| PUT | `/cost-centers/{id}/limits` | Replace default limits and pooled quotas for exact resources, over the `limitsVersion` that was read |
 | GET, PUT, DELETE | `/cost-centers/{id}/budget` | Manage the monthly budget |
 | GET, PUT, DELETE | `/cost-centers/{id}/role-budgets` | Manage each person's own budget, by role |
 | GET, PUT | `/cost-center-settings` | Read/update the default selection preference and independent self-service switches |
@@ -526,6 +526,12 @@ success. Inspect the returned operation state, propagation warnings, and pending
 | POST, DELETE | `/me/entitlements/{id}/keys` | Explicitly create/delete the caller's individual key |
 | POST | `/me/entitlements/{id}/keys/reveal` | Reveal an eligible applied individual key |
 | GET | `/analytics/{view}?costCenterId={id}` | Read filtered analytics |
+
+Limits and access are each saved as a whole list. So that a save doesn't undo what someone else added, such as a model an
+administrator [approved](model-adoption.md#approve-a-held-model), send the version you read: `limitsVersion` as
+`expectedVersion`, or `resourceAccessVersion` as `expectedResourceAccessVersion`. If that list has changed since, you get a
+`409` with the `reason` `limitsChanged` or `resourceAccessChanged`, and nothing is saved. Each version covers only its own
+list, in any order. If you leave it out, the list is replaced whatever it holds.
 
 Cost-center creation requests have their own routes and never stand in for resource grants:
 
