@@ -1017,12 +1017,10 @@ async def test_slow_grants_leave_time_for_new_models(
     assert len(tried) == 2 and len(await bench.events()) == 1
 
 
-async def test_a_sync_that_hangs_is_given_up_and_goes_last(
-    bench: Bench, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_cost_center_that_used_up_a_run_goes_last_in_the_next(bench: Bench) -> None:
+    """The scheduler stops a run that takes too long, and then nothing after that is noted."""
+
     await waiting_centers(bench, 2)
-    await bench.classify("small")
-    monkeypatch.setattr(adoption_worker, "GRANTS_WITHIN_SECONDS", 0.2)
     sync, tried = bench.grants.sync_cost_center_access, list[str]()
 
     async def hangs(actor: Any, center_id: str) -> Any:
@@ -1032,16 +1030,29 @@ async def test_a_sync_that_hangs_is_given_up_and_goes_last(
         return await sync(actor, center_id)
 
     bench.grants.sync_cost_center_access = hangs  # type: ignore[method-assign]
-    async with asyncio.timeout(5):
-        with pytest.raises(RuntimeError, match="1 cost centers"):
-            await bench.worker.run()
-    # The new model got its turn, and the next run starts with the other one.
-    assert tried == ["center-00"] and len(await bench.events()) == 1
-    tried.clear()
-    async with asyncio.timeout(5):
-        with pytest.raises(RuntimeError):
-            await bench.worker.run()
-    assert tried[0] == "center-01"
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await bench.worker.run()
+    assert tried == ["center-00", "center-01", "center-00"]
+
+
+async def test_a_sync_is_never_cut_short_by_the_worker(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It holds a publication's lock, which never expires. Cut short, it could leave it behind."""
+
+    await waiting_centers(bench, 1)
+    monkeypatch.setattr(adoption_worker, "GRANTS_WITHIN_SECONDS", 0.05)
+    sync = bench.grants.sync_cost_center_access
+
+    async def slow(*args: Any) -> Any:
+        await asyncio.sleep(0.2)
+        return await sync(*args)
+
+    bench.grants.sync_cost_center_access = slow  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert [item.access_synced for item in await bench.adds()] == [True]
 
 
 async def test_the_list_of_what_waits_starts_with_the_oldest(bench: Bench) -> None:

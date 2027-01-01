@@ -174,7 +174,7 @@ for each, a notice to administrators, and the lease.
   a run asks first, from records it has read, before it tries. It ends when nobody will need it: the cost center or the
   model is gone, or the access isn't Automatic any more.
 - **Grants can't use up a run.** One try makes all of a cost center's. A run makes 20 tries at most, failures included,
-  starts none after 100 of its 300 seconds, gives each one up after 100, and takes those that failed last.
+  starts none after 100 of its 300 seconds, and takes those that failed, or used up a run, last.
 
 ### Records
 

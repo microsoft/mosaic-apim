@@ -70,8 +70,7 @@ ADOPTION_ACTOR = "system:model-adoption"
 # How long a new model may wait for a class. Rules never look at one that got none in that time.
 CLASS_WITHIN = timedelta(days=30)
 MODELS_A_RUN = 5
-# Of a run's 300 seconds. No try is started after that, and none takes longer than that, so new
-# models always have a third of the run.
+# Of a run's 300 seconds. What's under way then is finished, and nothing more is started.
 CENTERS_A_RUN = 20
 GRANTS_WITHIN_SECONDS = 100
 # With the audit entry, well inside the 100 operations and 2 MB of one Cosmos DB transaction.
@@ -117,9 +116,9 @@ class AdoptionWorker:
         self._clock = clock
         # Models that failed when they were last looked at. Others go before them.
         self._failed: set[str] = set()
-        # Cost centers whose grants failed, each with a number that grows with every failure.
+        # Cost centers whose last try failed or never ended. Their numbers grow with every try.
         self._no_grant: dict[str, int] = {}
-        self._failures = 0
+        self._tries = 0
 
     async def run(self) -> None:
         """Finish what was approved, then look at new models. One failure doesn't stop the rest."""
@@ -162,18 +161,18 @@ class AdoptionWorker:
         for center_id in sorted(waiting, key=lambda item: self._no_grant.get(item, 0)):
             if tried == CENTERS_A_RUN or monotonic() - started >= GRANTS_WITHIN_SECONDS:
                 break
+            # Before the try, so it also goes last if it uses up the run and the scheduler stops it.
+            # It isn't cut short here: a sync holds locks that never expire.
+            self._tries += 1
+            self._no_grant[center_id] = self._tries
             try:
-                # A sync that hangs is given up as a failure. It can be run again at any time.
-                async with asyncio.timeout(GRANTS_WITHIN_SECONDS):
-                    tried += await self._review.finish_access(
-                        self._actor, waiting[center_id], records
-                    )
+                tried += await self._review.finish_access(
+                    self._actor, waiting[center_id], records
+                )
                 self._no_grant.pop(center_id, None)
             except Exception as error:
                 tried += 1
                 failed += 1
-                self._failures += 1
-                self._no_grant[center_id] = self._failures
                 logger.warning(
                     "model_adoption_access_not_finished",
                     cost_center_id=center_id,
