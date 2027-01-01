@@ -92,7 +92,11 @@ class CosmosModelAdoptionRepository(CosmosRepositoryBase):
 
     async def list_unfinished(self, tenant_id: str) -> list[Adoption]:
         return await self._query(
-            Adoption, tenant_id, "modelAdoption", " AND c.accessSynced = false"
+            Adoption,
+            tenant_id,
+            "modelAdoption",
+            " AND c.accessSynced = false"
+            f" ORDER BY c.createdAt ASC OFFSET 0 LIMIT {MAX_LISTED_ADOPTIONS}",
         )
 
     async def commit_add(

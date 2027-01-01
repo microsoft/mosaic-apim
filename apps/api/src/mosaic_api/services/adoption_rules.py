@@ -180,6 +180,15 @@ def _hold(code: str, message: str) -> AdoptionCheck:
     return AdoptionCheck(code=code, result="hold", message=message[:1000])
 
 
+# What these say is about the limits themselves, so other limits could change it.
+LIMIT_CHECKS = frozenset(
+    {
+        *("nothingToCopy", "pooledQuotaMissing", "limitMissing", "limitTooHigh"),
+        *("costUnlimited", "costTooHigh"),
+    }
+)
+
+
 def _monthly(quota: int | None, period: str | None) -> int | None:
     return None if quota is None or period is None else quota * PERIODS_IN_A_MONTH[period]
 

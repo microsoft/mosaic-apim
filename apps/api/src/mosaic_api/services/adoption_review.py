@@ -4,7 +4,7 @@ Only approving changes a cost center. The others save only the add, over the ver
 """
 
 import asyncio
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -12,7 +12,11 @@ from typing import Any
 import structlog
 
 from mosaic_api.budgets import budget_id
-from mosaic_api.cost_centers import CostCenter
+from mosaic_api.cost_centers import (
+    CostCenter,
+    CostCenterResourceAccessMode,
+    exact_resource_key,
+)
 from mosaic_api.domain import utc_now
 from mosaic_api.errors import ConflictError, NotFoundError
 from mosaic_api.model_adoption import (
@@ -41,6 +45,7 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.repositories.model_adoption import CHANGED, ModelAdoptionRepository
 from mosaic_api.services.adoption_rules import (
+    LIMIT_CHECKS,
     Proposal,
     has_settings,
     rule_limits,
@@ -55,7 +60,7 @@ from mosaic_api.services.cost_centers import (
     stored_cost_center,
 )
 from mosaic_api.services.directory import Actor
-from mosaic_api.services.entitlements import EntitlementService
+from mosaic_api.services.entitlements import EntitlementService, GovernedRecords
 from mosaic_api.services.model_access import leased_write
 from mosaic_api.services.model_adoption import ModelAdoptionService, adoption_audit
 from mosaic_api.services.model_classes import ADOPTION_SCOPE
@@ -153,9 +158,9 @@ class AdoptionReviewService:
     async def check(self, actor: Actor, adoption_id: str) -> Adoption:
         """Decide again with today's facts and bounds, and save what comes of it.
 
-        The rule and access stay as they were when the model was new, and so do the limits. Only a
-        blocked add whose rule copies another model's limits takes those the other model has now.
-        Once it's held, they stay as shown.
+        The rule, access and limits stay as they were when the model was new. Only if the rule
+        copies another model's limits, and those limits are what blocks the add, does it take the
+        ones the other model has now.
         """
 
         look = await self._look_again(actor, await self._open(actor, adoption_id))
@@ -179,7 +184,9 @@ class AdoptionReviewService:
             return added
         # The add is saved, whatever happens to the group's grant. The worker finishes that.
         try:
-            return await self.finish_access(actor, added)
+            await self.finish_access(
+                actor, [added], self._entitlements.governed_records(actor.tenant_id)
+            )
         except Exception as error:
             logger.warning(
                 "model_adoption_access_not_finished",
@@ -187,7 +194,7 @@ class AdoptionReviewService:
                 error_type=type(error).__name__,
                 exc_info=True,
             )
-            return await self.get(actor, adoption_id)
+        return await self.get(actor, adoption_id)
 
     async def _add(
         self, actor: Actor, adoption_id: str, expected_digest: str, lease: str
@@ -260,28 +267,67 @@ class AdoptionReviewService:
             details={"reason": "costCenterChanged"},
         )
 
-    async def finish_access(self, actor: Actor, adoption: Adoption) -> Adoption:
-        """Make the group's grant for an approved add with Automatic access, and note that it's
-        done. The cost center decides what's granted, so this can be run again at any time."""
+    async def finish_access(
+        self, actor: Actor, adoptions: Sequence[Adoption], records: GovernedRecords
+    ) -> bool:
+        """Make the group's grants for approved adds of one cost center, and note what's done.
 
-        center = await self._centers.get_cost_center(actor.tenant_id, adoption.cost_center_id)
-        if center is not None:
-            await self._entitlements.sync_cost_center_access(actor, center.id)
+        Says whether it tried. It doesn't while none of the models can be used: then the grants are
+        still to come, and asking again costs next to nothing. What nobody will ever need ends here.
+        It can be run again at any time, because the cost center decides what's granted.
+        """
+
+        center_id = adoptions[0].cost_center_id
+        center = await self._centers.get_cost_center(actor.tenant_id, center_id)
+        apis = await records.model_apis()
+        possible: list[Adoption] = []
+        taken_away: list[Adoption] = []
+        for add in adoptions:
+            api = apis.get(add.resource.id)
+            if center is None:
+                await self._note_access(actor, add, None, "The cost center is gone.")
+            elif api is None or api.created_at != add.model_created_at:
+                await self._note_access(actor, add, None, "The model was removed.")
+            elif not _automatic(center, add):
+                # A grant may be on from before. The sync turns it off, and only then is this over.
+                taken_away.append(add)
+            elif (
+                await self._entitlements.automatic_access_blocked(center, add.resource, records)
+                is None
+            ):
+                possible.append(add)
+        if not possible and not taken_away:
+            return False
+        made = await self._entitlements.make_automatic_access(actor, center_id)
+        if taken_away:
+            center = await self._centers.get_cost_center(actor.tenant_id, center_id)
+        for add in taken_away:
+            # Unless someone gave it back meanwhile. Then the next run makes the grant.
+            if center is None or not _automatic(center, add):
+                await self._note_access(
+                    actor, add, None, "The cost center no longer gives it to every member."
+                )
+        for add in possible:
+            if exact_resource_key(add.resource) in made:
+                await self._note_access(actor, add, True)
+        return True
+
+    async def _note_access(
+        self, actor: Actor, adoption: Adoption, synced: bool | None, why: str | None = None
+    ) -> None:
+        """Save that the grant is made, or that none is needed and why."""
+
+        action = "accessFinished" if synced else "accessNotNeeded"
         latest = await self.get(actor, adoption.id)
         if latest.access_synced is not False:
-            return latest
-        # A cost center that's gone needs no grant.
-        finished = latest.model_copy(
-            update={"access_synced": True if center else None, "updated_at": self._clock()}
-        )
+            return
+        noted = with_history(latest, self._clock(), actor.object_id, action, why)
         try:
-            return await self._save(actor, finished, "accessFinished")
+            await self._save(actor, noted.model_copy(update={"access_synced": synced}), action)
         except ConflictError:
             # The worker and the approval can both get here, and either may be first.
-            latest = await self.get(actor, adoption.id)
-            if latest.access_synced is False:
+            if (await self.get(actor, adoption.id)).access_synced is False:
                 raise
-            return latest
 
     async def _look_again(self, actor: Actor, adoption: Adoption) -> _Look:
         """The add as today's facts and bounds have it. Saves nothing."""
@@ -314,11 +360,11 @@ class AdoptionReviewService:
         [facts] = await self._adoption.priced(
             actor.tenant_id, await self._adoption.classified(actor, published)
         )
-        if adoption.status == AdoptionStatus.BLOCKED and isinstance(
-            adoption.rule.limits, CopiedLimits
+        if isinstance(adoption.rule.limits, CopiedLimits) and any(
+            item.code in LIMIT_CHECKS for item in adoption.checks
         ):
-            # Nobody was asked to approve these limits yet, and they may be what blocks it. So what
-            # the other model has now counts, or setting that right would never help.
+            # These limits are what blocks it, so nobody could approve them. What the other model
+            # has now counts, or setting that right would never help.
             person, pool = rule_limits(adoption.rule, center)
             adoption = adoption.model_copy(update={"person": person, "pool": pool})
         proposal = Proposal(adoption.rule, adoption.access, adoption.person, adoption.pool)
@@ -386,6 +432,10 @@ class AdoptionReviewService:
         except ConflictError as exc:
             raise ConflictError(CHANGED, details={"reason": "adoptionChanged"}) from exc
         return adoption
+
+
+def _automatic(center: CostCenter, adoption: Adoption) -> bool:
+    return center.access_mode_for(adoption.resource) == CostCenterResourceAccessMode.AUTOMATIC
 
 
 def _details(adoption: Adoption) -> Mapping[str, Any]:

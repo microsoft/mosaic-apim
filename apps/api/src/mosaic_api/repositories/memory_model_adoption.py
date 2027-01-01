@@ -118,7 +118,8 @@ class InMemoryModelAdoptionRepository:
         return [item for item in self._adoptions(tenant_id) if item.event_id == event_id]
 
     async def list_unfinished(self, tenant_id: str) -> list[Adoption]:
-        return [item for item in self._adoptions(tenant_id) if item.access_synced is False]
+        found = [item for item in self._adoptions(tenant_id) if item.access_synced is False]
+        return found[::-1][:MAX_LISTED_ADOPTIONS]
 
     async def commit_add(
         self,

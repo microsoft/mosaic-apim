@@ -72,7 +72,8 @@ class ModelAdoptionRepository(Protocol):
         ...
 
     async def list_unfinished(self, tenant_id: str) -> list[Adoption]:
-        """Adds that were approved, and whose group's grant hasn't been made yet."""
+        """Adds that were approved and whose group's grant is still to come. The oldest first, and
+        at most ``MAX_LISTED_ADOPTIONS``."""
         ...
 
     async def commit_add(
