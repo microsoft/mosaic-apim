@@ -212,6 +212,23 @@ async def test_a_tightened_bound_stops_an_approval_until_it_is_loosened(bench: B
     assert (await approve(bench, checked)).status == "added"
 
 
+@pytest.mark.parametrize("mode", ["hold", "add"])
+async def test_a_model_whose_class_was_taken_away_is_not_approved_until_it_has_it_back(
+    bench: Bench, mode: str
+) -> None:
+    add = await held_in(bench, CENTER, mode=mode)
+    before = await center(bench)
+    await bench.classify()
+    assert (await refused(bench, add))["reason"] == "blocked"
+    now = await bench.review.get(ACTOR, add.id)
+    assert (now.status, now.class_key) == ("blocked", "")
+    assert [item.code for item in now.checks if item.result == "block"] == ["classChanged"]
+    assert await center(bench) == before and bench.center_audits() == []
+    await bench.classify("small")
+    checked = await bench.review.check(ACTOR, add.id)
+    assert (await approve(bench, checked)).status == "added"
+
+
 @pytest.mark.parametrize("why", ["changed", "off", "removed", "another"])
 @pytest.mark.parametrize("checked", [False, True])
 async def test_a_rule_that_changed_since_has_to_be_seen_and_then_blocks_nothing(
