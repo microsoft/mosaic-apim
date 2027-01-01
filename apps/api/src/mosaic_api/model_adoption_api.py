@@ -137,8 +137,10 @@ async def approve_adoption(
 
 @model_adoption_router.post("/adoptions/{adoption_id}/dismiss")
 async def dismiss_adoption(
-    request: Request, auth: Admin, adoption_id: str, payload: AdoptionDismissal
+    request: Request, auth: Admin, adoption_id: str, payload: AdoptionDismissal | None = None
 ) -> Adoption:
     """Decide against a held or blocked add. No cost center changes."""
 
-    return await _review(request).dismiss(_actor(auth), adoption_id, payload)
+    return await _review(request).dismiss(
+        _actor(auth), adoption_id, payload or AdoptionDismissal()
+    )

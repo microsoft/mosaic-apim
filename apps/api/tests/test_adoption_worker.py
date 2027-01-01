@@ -1157,6 +1157,9 @@ def test_the_routes_list_show_and_dismiss_what_is_held() -> None:
         assert ok(admin.get(f"{ROUTES}/adoptions/add-001")) == held[1]
         off = admin.post(f"{ROUTES}/adoptions/add-001/check")
         assert off.status_code == 409
+        # The note is optional, and so is sending anything.
+        bare = ok(admin.post(f"{ROUTES}/adoptions/add-002/dismiss"))
+        assert bare["status"] == "dismissed" and bare["history"][-1]["note"] is None
         done = ok(admin.post(f"{ROUTES}/adoptions/add-001/dismiss", json={"note": "No"}))
         assert done["status"] == "dismissed" and done["history"][-1]["note"] == "No"
         for method, path in (
