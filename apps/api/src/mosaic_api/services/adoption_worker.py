@@ -3,9 +3,12 @@
 It writes model availability events and adoptions, with their audit entries and one notice. It never
 writes a cost center, a grant, a rule, a bound, a class, a publication, a model or a gateway.
 
-Everything it writes is created, never replaced, under IDs that come from the model and the cost
-center. So it needs no lease of its own: a second run, or a second worker, finds what's there and
-makes only what's missing. A held add is a proposal, checked again before anything comes of it.
+It takes no lease of its own. A model's event and its adds are saved together, and the adds are only
+ever created, under IDs that come from the model and the cost center. If they take more than one
+save, each replaces the version of the event that the one before it left. So two workers can't both
+finish a model, and the one that's late writes nothing more. A later run goes on with the cost
+centers that matched at first, by the rules those have then. A held add is a proposal, checked again
+before anything comes of it.
 """
 
 import asyncio
