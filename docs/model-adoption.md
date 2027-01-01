@@ -142,7 +142,8 @@ limits.
 
 1. Read the held model with `GET /adoptions/{id}`. `checks` says why it waits.
 2. If it's `blocked`, fix what it says, then send `POST /adoptions/{id}/check`. If its rule copies
-   another model's limits, this takes the ones that model has now. Once it's held, they stay as shown.
+   another model's limits, and those limits are what blocks it, this takes the ones that model has now. Otherwise its
+   limits stay as they were shown.
 3. Send its `digest` as `expectedDigest` to `POST /adoptions/{id}/approve`.
 4. If access is Automatic, [review and apply the plan](access.md) for the group's grant. Nobody can call the model
    until you do. If members ask for it instead, there's nothing to apply until someone asks.

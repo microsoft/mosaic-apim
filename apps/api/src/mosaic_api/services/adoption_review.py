@@ -45,6 +45,7 @@ from mosaic_api.repositories import (
 )
 from mosaic_api.repositories.model_adoption import CHANGED, ModelAdoptionRepository
 from mosaic_api.services.adoption_rules import (
+    LIMIT_CHECKS,
     Proposal,
     has_settings,
     rule_limits,
@@ -157,9 +158,9 @@ class AdoptionReviewService:
     async def check(self, actor: Actor, adoption_id: str) -> Adoption:
         """Decide again with today's facts and bounds, and save what comes of it.
 
-        The rule and access stay as they were when the model was new, and so do the limits. Only a
-        blocked add whose rule copies another model's limits takes those the other model has now.
-        Once it's held, they stay as shown.
+        The rule, access and limits stay as they were when the model was new. Only if the rule
+        copies another model's limits, and those limits are what blocks the add, does it take the
+        ones the other model has now.
         """
 
         look = await self._look_again(actor, await self._open(actor, adoption_id))
@@ -332,11 +333,11 @@ class AdoptionReviewService:
         [facts] = await self._adoption.priced(
             actor.tenant_id, await self._adoption.classified(actor, published)
         )
-        if adoption.status == AdoptionStatus.BLOCKED and isinstance(
-            adoption.rule.limits, CopiedLimits
+        if isinstance(adoption.rule.limits, CopiedLimits) and any(
+            item.code in LIMIT_CHECKS for item in adoption.checks
         ):
-            # Nobody was asked to approve these limits yet, and they may be what blocks it. So what
-            # the other model has now counts, or setting that right would never help.
+            # These limits are what blocks it, so nobody could approve them. What the other model
+            # has now counts, or setting that right would never help.
             person, pool = rule_limits(adoption.rule, center)
             adoption = adoption.model_copy(update={"person": person, "pool": pool})
         proposal = Proposal(adoption.rule, adoption.access, adoption.person, adoption.pool)
