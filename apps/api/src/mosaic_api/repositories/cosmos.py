@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, TypeVar, cast
 
 import structlog
@@ -10,12 +11,38 @@ from pydantic import BaseModel
 from mosaic_api.domain import AuditEvent, Entity, Group, GroupMembership, Principal
 from mosaic_api.errors import ConflictError
 from mosaic_api.managed_cost_center_groups import require_unmanaged_group
+from mosaic_api.repositories.base import LeaseFence, LeaseLostError
 from mosaic_api.repositories.observation_writes import merge_observation
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 BatchOperation = tuple[str, tuple[Any, ...]] | tuple[str, tuple[Any, ...], dict[str, Any]]
 logger = structlog.get_logger()
 OBSERVATION_WRITE_ATTEMPTS = 3
+
+
+@dataclass
+class CosmosLeaseFence(LeaseFence):
+    """The lease document and its version. A write replaces it, but only at that version.
+
+    The lease shares a container and a partition with the records it guards, so one batch holds
+    both. A release or a takeover changes the version, and then the whole batch fails.
+    """
+
+    lease: dict[str, Any]
+    # The version changes with each write. Without one there's nothing to compare.
+    etag: str | None
+
+    def operation(self) -> BatchOperation:
+        if not self.etag:
+            raise LeaseLostError
+        body = {key: value for key, value in self.lease.items() if not key.startswith("_")}
+        return ("replace", (self.lease["id"], body), {"if_match_etag": self.etag})
+
+
+def _cosmos_fence(fence: LeaseFence) -> CosmosLeaseFence:
+    if not isinstance(fence, CosmosLeaseFence):
+        raise TypeError("A Cosmos write needs the fence of a lease that's held in Cosmos")
+    return fence
 
 
 class CosmosRepositoryBase:
@@ -169,8 +196,13 @@ class CosmosRepositoryBase:
         conflict_message: str | None,
         *,
         source: ContainerProxy | None = None,
+        fence: LeaseFence | None = None,
     ) -> list[dict[str, Any]]:
         container = source if source is not None else self._desired
+        held = _cosmos_fence(fence) if fence is not None else None
+        if held is not None:
+            # Last, so a record that changed says so first. That needs a reload, not another try.
+            batch_operations = [*batch_operations, held.operation()]
         audit_events = [audit_event] if isinstance(audit_event, AuditEvent) else list(audit_event)
         if not audit_events:
             raise ValueError("A transactional batch must carry at least one audit event")
@@ -181,9 +213,17 @@ class CosmosRepositoryBase:
             )
         except exceptions.CosmosBatchOperationError as exc:
             response = exc.operation_responses[exc.error_index]
+            if (
+                held is not None
+                and exc.error_index == len(batch_operations) - 1
+                and response.get("statusCode") in {404, 412}
+            ):
+                raise LeaseLostError from exc
             if response.get("statusCode") in {404, 409, 412} and conflict_message:
                 raise ConflictError(conflict_message) from exc
             raise
+        if held is not None:
+            held.etag = responses[-1].get("eTag") if responses else None
 
         for event in audit_events:
             try:
@@ -225,7 +265,7 @@ class CosmosRepositoryBase:
         return model
 
     async def _save_version[EntityT: Entity](
-        self, model: EntityT, audit_event: AuditEvent, conflict_message: str
+        self, model: EntityT, audit_event: AuditEvent, conflict_message: str, fence: LeaseFence
     ) -> EntityT:
         """Create the record, or replace the version that was read, and say which version it is now.
 
@@ -241,6 +281,7 @@ class CosmosRepositoryBase:
             ],
             audit_event,
             conflict_message,
+            fence=fence,
         )
         etag = responses[0].get("eTag") if responses else None
         if not isinstance(etag, str) or not etag:

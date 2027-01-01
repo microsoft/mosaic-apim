@@ -40,9 +40,11 @@ from mosaic_api.model_classes import ModelClassSettingsUpdate
 from mosaic_api.repositories import (
     InMemoryBudgetRepository,
     InMemoryEnvironmentRepository,
+    InMemoryGatewayRepository,
     InMemoryMcpEndpointRepository,
     InMemoryPricingRepository,
 )
+from mosaic_api.repositories.base import LeaseLostError
 from mosaic_api.repositories.cosmos_model_adoption import CosmosModelAdoptionRepository
 from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
 from mosaic_api.repositories.model_adoption import ModelAdoptionRepository
@@ -61,7 +63,7 @@ from pydantic import ValidationError as ModelValidationError
 from test_cost_centers import ok
 from test_entra_cost_center_runtime import CENTER, Estate, audit
 from test_governed_lifecycle import ACTOR, TENANT
-from test_model_access_repositories import Cosmos
+from test_model_access_repositories import Cosmos, gateway_repository, lease_fence
 
 NOW = datetime(2026, 12, 29, 12, tzinfo=UTC)
 GENERAL = general_cost_center_id(TENANT)
@@ -332,9 +334,9 @@ async def test_a_save_answers_with_what_it_saved_and_not_with_what_came_next(des
     store = desk.adoption
     commit = store.save
 
-    async def then_another(record: Any, entry: Any) -> Any:
-        saved = await commit(record, entry)
-        await commit(saved.model_copy(update={"revision": 99}), audit())
+    async def then_another(record: Any, entry: Any, fence: Any) -> Any:
+        saved = await commit(record, entry, fence)
+        await commit(saved.model_copy(update={"revision": 99}), audit(), fence)
         return saved
 
     store.save = then_another  # type: ignore[method-assign]
@@ -362,6 +364,27 @@ async def test_the_stores_refusal_says_the_same_as_the_services(desk: Desk) -> N
         with pytest.raises(ConflictError) as refused:
             await attempt
         assert refused.value.details == {"reason": reason}
+
+
+async def test_a_write_that_lost_its_lease_says_to_try_again_and_not_to_reload(desk: Desk) -> None:
+    """The record didn't change, so what the person has in front of them is still right."""
+
+    await desk.bound()
+    policy = await desk.save(rule())
+
+    async def too_late(*_: Any) -> Any:
+        raise LeaseLostError
+
+    desk.adoption.save = too_late  # type: ignore[method-assign]
+    desk.adoption.delete_policy = too_late  # type: ignore[method-assign]
+    for attempt in (
+        desk.bound(),
+        desk.save(rule(), expected_version=policy.version),
+        desk.rules.delete_policy(ACTOR, CENTER, policy.version),
+    ):
+        with pytest.raises(ConflictError, match="before changing anything more") as lost:
+            await attempt
+        assert lost.value.details == {"scope": ADOPTION_SCOPE}
 
 
 async def test_every_save_and_removal_waits_for_the_one_lease(desk: Desk) -> None:
@@ -414,7 +437,9 @@ async def test_settings_past_todays_limits_can_be_read_and_corrected(desk: Desk)
     await desk.adoption.save(
         AdoptionSettings.model_validate({**stored, "bounds": huge, "center_bounds": centers}),
         audit(),
+        await lease_fence(desk.gateways, tenant=TENANT),
     )
+    await desk.gateways.release_scope_lease(TENANT, ADOPTION_SCOPE, "writer")
     read = await desk.rules.settings(ACTOR)
     assert read.revision == 7 and read.bounds.max_pooled_monthly_tokens == MAX_COUNT * 10
     for values in ({"bounds": huge}, {"bounds": BOUNDS, "center_bounds": centers}):
@@ -434,10 +459,10 @@ async def test_a_class_cannot_be_removed_while_bounds_that_name_it_are_being_sav
     commit = desk.adoption.save
     checked, go = asyncio.Event(), asyncio.Event()
 
-    async def paused(record: Any, entry: Any) -> Any:
+    async def paused(record: Any, entry: Any, fence: Any) -> Any:
         checked.set()
         await go.wait()
-        return await commit(record, entry)
+        return await commit(record, entry, fence)
 
     desk.adoption.save = paused  # type: ignore[method-assign]
     save = asyncio.create_task(desk.bound())
@@ -940,6 +965,10 @@ async def test_each_record_is_saved_only_over_the_version_that_was_read(backend:
         if backend == "memory"
         else CosmosModelAdoptionRepository(cast(CosmosClient, cosmos), "db", "desired", "audit")
     )
+    fence = await lease_fence(
+        InMemoryGatewayRepository() if backend == "memory" else gateway_repository(cosmos),
+        tenant=TENANT,
+    )
     settings = AdoptionSettings(id=adoption_settings_id(TENANT), tenant_id=TENANT)
     policy = AdoptionPolicy(
         id=adoption_policy_id(TENANT, CENTER),
@@ -951,21 +980,21 @@ async def test_each_record_is_saved_only_over_the_version_that_was_read(backend:
     )
     assert await records.get_settings(TENANT) is None
     assert await records.get_policy(TENANT, CENTER) is None
-    first = await records.save(settings, audit())
+    first = await records.save(settings, audit(), fence)
     assert first.etag and first == await records.get_settings(TENANT)
     with pytest.raises(ConflictError):
-        await records.save(settings, audit())
-    created = await records.save(policy, audit())
+        await records.save(settings, audit(), fence)
+    created = await records.save(policy, audit(), fence)
     with pytest.raises(ConflictError):
-        await records.save(policy, audit())
+        await records.save(policy, audit(), fence)
     read = await records.get_policy(TENANT, CENTER)
     # A save says which version it made, so nobody has to read it back.
     assert read is not None and read.etag and read == created and read.rules == policy.rules
-    replaced = await records.save(read.model_copy(update={"enabled": True}), audit())
+    replaced = await records.save(read.model_copy(update={"enabled": True}), audit(), fence)
     with pytest.raises(ConflictError):
-        await records.save(read, audit())
+        await records.save(read, audit(), fence)
     with pytest.raises(ConflictError):
-        await records.delete_policy(read, audit())
+        await records.delete_policy(read, audit(), fence)
     latest = await records.get_policy(TENANT, CENTER)
     assert latest is not None and latest.enabled and latest == replaced
     assert await records.list_policies(TENANT) == [latest]
@@ -977,13 +1006,14 @@ async def test_each_record_is_saved_only_over_the_version_that_was_read(backend:
         assert {item["entityType"] for item in documents} == {
             "modelAdoptionSettings",
             "costCenterAdoptionPolicy",
+            "scopeLease",
         }
         # The parts still to come need these, and can't add them later without breaking a rollback.
         [saved] = [it for it in documents if it["entityType"] == "modelAdoptionSettings"]
         assert {"enabled", "automationEnabled", "contactsMayWrite", "startedAt"} <= saved.keys()
         [saved] = [it for it in documents if it["entityType"] == "costCenterAdoptionPolicy"]
         assert {"savedBy", "savedAs", "savedAt", "revision"} <= saved.keys()
-    await records.delete_policy(latest, audit())
+    await records.delete_policy(latest, audit(), fence)
     assert await records.get_policy(TENANT, CENTER) is None
 
 

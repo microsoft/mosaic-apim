@@ -12,6 +12,7 @@ from mosaic_api.cost_centers import CostCenter, CostCenterSettings
 from mosaic_api.domain import AuditEvent
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_classes import ModelClassSettings
+from mosaic_api.repositories.base import LeaseFence
 from mosaic_api.repositories.cost_center_writes import (
     COST_CENTER_CHANGED,
     OPERATION_CHANGED,
@@ -27,6 +28,7 @@ from mosaic_api.repositories.cost_center_writes import (
     validated_operation,
 )
 from mosaic_api.repositories.memory import InMemoryDirectoryRepository
+from mosaic_api.repositories.memory_gateway import require_fence
 from mosaic_api.tags import TagSettings
 
 SETTINGS_CHANGED = "The cost center settings changed; reload them and try again"
@@ -310,11 +312,12 @@ class InMemoryCostCenterRepository:
         return None if item is None else item.model_copy(deep=True)
 
     async def save_model_class_settings(
-        self, settings: ModelClassSettings, audit_event: AuditEvent
+        self, settings: ModelClassSettings, audit_event: AuditEvent, fence: LeaseFence
     ) -> ModelClassSettings:
         current = self.model_class_settings.get(settings.tenant_id)
         if (current.etag if current else None) != settings.etag:
             raise ConflictError(CLASSES_CHANGED)
+        require_fence(fence)
         stored = settings.model_copy(update={"etag": uuid4().hex}, deep=True)
         self.model_class_settings[settings.tenant_id] = stored
         self.audit_events[audit_event.id] = audit_event

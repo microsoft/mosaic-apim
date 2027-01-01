@@ -48,6 +48,7 @@ from mosaic_api.domain import (
 )
 from mosaic_api.errors import ConflictError
 from mosaic_api.repositories import GatewayRepository
+from mosaic_api.repositories.base import LeaseFence, LeaseLostError
 
 _LOCAL_MUTATIONS: set[str] = set()
 
@@ -397,6 +398,13 @@ class ScopeBusyError(ConflictError):
     """Someone else held a scope for as long as this could wait for it."""
 
 
+def _lease_ran_out(scope: str) -> ConflictError:
+    return ConflictError(
+        "This took too long, so MOSAIC stopped before changing anything more. Try again.",
+        details={"scope": scope},
+    )
+
+
 @asynccontextmanager
 async def scope_lease(
     repository: GatewayRepository,
@@ -437,7 +445,7 @@ async def scope_lease(
 
 async def keep_lease(
     repository: GatewayRepository, tenant_id: str, scope: str, owner: str
-) -> None:
+) -> LeaseFence:
     """Renew a lease just before a write it guards. Raises if it ran out, so nothing is written.
 
     An expired lease can't be renewed, so success also means nobody else has held it since.
@@ -445,30 +453,32 @@ async def keep_lease(
 
     try:
         async with asyncio.timeout(LEASED_CHECK_SECONDS):
-            await repository.renew_scope_lease(
+            return await repository.renew_scope_lease(
                 tenant_id, scope, owner, lease_seconds=SCOPE_LEASE_SECONDS
             )
     except (ConflictError, TimeoutError) as error:
-        raise ConflictError(
-            "This took too long, so MOSAIC stopped before changing anything more. Try again.",
-            details={"scope": scope},
-        ) from error
+        raise _lease_ran_out(scope) from error
 
 
 @asynccontextmanager
 async def leased_write(
     repository: GatewayRepository, tenant_id: str, scope: str, owner: str
-) -> AsyncIterator[None]:
+) -> AsyncIterator[LeaseFence]:
     """Make one write only while a lease is certainly held.
 
     The lease is renewed first, and the write gives up before the renewed lease can run out. So a
     holder that stalled can't write over what the next one decided.
+
+    Giving up can't take back what was already sent. A write that carries the fence is refused by
+    the store if it arrives after the lease is gone. One that doesn't carry it can still land.
     """
 
-    await keep_lease(repository, tenant_id, scope, owner)
+    fence = await keep_lease(repository, tenant_id, scope, owner)
     try:
         async with asyncio.timeout(LEASED_WRITE_SECONDS):
-            yield
+            yield fence
+    except LeaseLostError as error:
+        raise _lease_ran_out(scope) from error
     except TimeoutError as error:
         raise ConflictError(
             "This took too long, so MOSAIC stopped. Reload to see what was saved, then try again.",

@@ -127,6 +127,14 @@ stops before it writes if the lease ran out, and a write gives up before the lea
 checks the lease too, before it says what's saved. Each record's version still guards that record. A save answers with
 what it wrote, not with a second read that could show someone else's.
 
+**A write that arrives after its lease is gone changes nothing.** Giving up on a write doesn't take back what was
+already sent. It could still arrive once the next save had checked the records, and none of their versions would show
+it. So the write replaces the lease too, in the same transaction, and only if the lease is still the version this save
+renewed. Letting go of a lease, or taking over one that ran out, changes that. Then the store refuses all of it. A
+record that changed is checked first, because that needs a reload, and a lost lease only needs another try. This
+hasn't been run on a real Cosmos DB account. See [what a first deployment has to
+show](../verification.md#saves-that-share-one-lease).
+
 **One transaction takes 2 MB**, for the record and its audit entry. So the entry holds only the bounds that changed,
 and at most 200 cost centers can have bounds of their own. Those limits are on what can be saved, not on the stored
 record: a record that couldn't be read couldn't be corrected either.
