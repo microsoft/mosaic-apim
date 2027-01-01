@@ -5,8 +5,53 @@
 MOSAIC can keep a record of the ordinary APIs in your gateways, next to the models and MCP servers it governs.
 [ADR 0054](adr/0054-governed-apis.md) explains the design.
 
-**This is the first step.** An administrator can put an API on record and describe it. MOSAIC doesn't yet grant
-access to an API, count its calls, or show it in the console or portal.
+An administrator can put an API on record, describe it, and see which keys already reach it. MOSAIC doesn't yet
+grant access to an API, count its calls, or show it in the portal.
+
+## The APIs page
+
+**APIs** in the console lists the APIs on record. Select one to see, in this order:
+
+1. What it's for, who owns it, and which gateway it's on.
+2. Whether callers need a key.
+3. The keys that already reach it.
+4. Its operations and API Management details, which stay collapsed until you open them.
+
+To put an API on record, choose **Import from gateway**, or open the gateway and choose **Import > APIs**. MOSAIC
+doesn't pick any for you. An API that looks like a model is marked, because it usually belongs in **Models**. One
+that's already managed as a model or an MCP server can't be picked.
+
+**Describe** records a summary, the owning team and a link to reach them. **Remove record** forgets the API in
+MOSAIC only.
+
+### Keys that already reach an API
+
+These were issued in API Management, outside MOSAIC. MOSAIC shows who each was issued to and what it opens, and
+never changes, deletes or reads the value of one. A key counts when its scope is:
+
+- the API itself;
+- a product that includes the API, and the page says how many other APIs that key opens;
+- every API on the gateway, which includes API Management's built-in all-access key.
+
+A key that's suspended, expired, cancelled, rejected or waiting for approval opens nothing now. The page still lists it,
+last, and says which it is. It does the same for a key whose holder is blocked in API Management, because
+[a blocked user can't call any API](https://learn.microsoft.com/azure/api-management/api-management-howto-create-or-invite-developers).
+
+### When no key is needed
+
+The page says **No key required** when the API's own setting asks for none. It says the same when a product that
+includes the API asks for none, because
+[API Management then accepts calls without a key](https://learn.microsoft.com/azure/api-management/api-management-subscriptions),
+whether or not the product is published.
+The API's policy can still check callers another way, such as with a token. MOSAIC doesn't look for that here.
+The import list doesn't look at products. It says **No key required** only when the API's own setting asks for none.
+
+Everything on the page comes from the gateway's last sync, so sync the gateway to see a recent change. The page warns
+you when that sync couldn't read everything, or no longer found the API.
+
+If MOSAIC can't load everything that decides which keys work, the page says so and lists none. If it can't load what the
+sync saved about the API or its products, the page says it can't tell whether callers need a key. It doesn't fall back
+to the setting it saw when the API was imported, which may have changed.
 
 ## What adopting an API does
 
@@ -38,7 +83,8 @@ before you try again.
 
 ## Routes
 
-All need the MOSAIC administrator role. Paths are under `/api/v1`.
+The page also reads the gateway's `/apis`, `/products`, `/subscriptions` and `/users` routes under `/gateways/{id}`,
+which answer from the last sync. All need the MOSAIC administrator role. Paths are under `/api/v1`.
 
 | Method | Route | Result |
 | --- | --- | --- |

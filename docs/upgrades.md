@@ -439,7 +439,8 @@ uploads and Azure connections aren't affected.
 | --- | --- |
 | AWS, without a stored credential, and with **OIDC Audience** empty or set to `api://AzureADTokenExchange` | Stops fetching |
 | AWS, without a stored credential, and with an **OIDC Audience** that doesn't start with `api://`, such as an application ID alone or an `https://` address | Stops fetching. It has to be an application ID URI now, like the setting |
-| AWS, without a stored credential, with an app registration that gives version 2 tokens | Stops fetching. [AWS doesn't compare their audience](pricing.md#connections-and-least-privilege) |
+| AWS, without a stored credential, with an app registration that gives version 2 tokens | Stops fetching. AWS doesn't compare their audience. If Google uses the same registration, [make a separate one for AWS](billing-access-setup.md#1-register-an-application-in-microsoft-entra-id) |
+| AWS, with a role that may list the prefix alone, `<prefix>`, and not what's under it, `<prefix>/*` | Stops fetching. MOSAIC now lists `<prefix>/`, so that a folder whose name only starts the same is left out. Allow `<prefix>/*` in the role's `s3:prefix` condition |
 | Google, without a stored credential, or with a stored `external_account` file that has no `subject_token` in it | Stops with a new message. This sign-in couldn't work before either |
 | Google, with a stored file that names a sign-in address other than Google's standard one, or another service account than the connection | Refused |
 | Any other | Works as before |
@@ -451,7 +452,9 @@ message on its run. It isn't tried again for that month, so fetch the month your
 **What to do** for AWS or Google without a stored key:
 
 1. Register an application in Microsoft Entra ID and set `MOSAIC_BILLING_FEDERATION_AUDIENCE` to its
-   application ID URI. [Pricing](pricing.md#connections-and-least-privilege) has the steps.
+   application ID URI. [Let MOSAIC read your AWS or Google bill](billing-access-setup.md) has the steps. If you
+   provision with azd for it, deploy the real API, console and portal images afterward, as
+   [above](#when-provisioning-is-required).
 2. In AWS, the role has to trust the new audience, from the issuer `https://sts.windows.net/<tenant ID>/`. If the
    account has an identity provider for that issuer, add the audience to it. If not, add one with both. A provider
    made for the old audience can be for another issuer. Then name the provider and the audience in the role's trust
@@ -469,8 +472,8 @@ A connection with an old value still loads, and you can still rename it or turn 
 refuses the value only when it signs in, and when someone saves a new one of that kind.
 
 MOSAIC stores nothing new for this, so going back to an earlier version needs no cleanup. An earlier version
-asks for `api://AzureADTokenExchange` again wherever **OIDC Audience** is empty, so keep that one in AWS for
-as long as you may go back.
+asks for `api://AzureADTokenExchange` again wherever **OIDC Audience** is empty, and lists `<prefix>` without the slash.
+So keep both in AWS for as long as you may go back.
 
 ### Name the audience for renewing Bedrock keys
 
@@ -484,9 +487,12 @@ without a gap:
 
 1. Register an application in Microsoft Entra ID, or use the one you made for reading bills. Set
    `MOSAIC_AWS_FEDERATION_AUDIENCE` to its application ID URI. **It has to give version 1 tokens:** check under
-   **Manifest** that `requestedAccessTokenVersion` is `null` or `1`. [Renew a Bedrock key
+   **Manifest** that `requestedAccessTokenVersion` is `null` or `1`. If it isn't, and Google or another provider uses
+   that registration, make a separate one rather than change it. [Renew a Bedrock key
    automatically](model-endpoints.md#renew-a-bedrock-key-automatically) has the steps. The version you have may
-   not pass the setting on from azd or Terraform, so set it on the API's web app as well.
+   not pass the setting on from azd or Terraform, so set it on the API's web app as well. Then you don't have to
+   provision for it. If you do, with azd, deploy the real API, console and portal images afterward, as
+   [above](#when-provisioning-is-required).
 2. Get the new trust policy for each endpoint that renews its key. **Leave renewal on.** The page shows the
    policies only while you turn it on, and turning it off also stops reading AWS's model list. As a MOSAIC
    administrator, ask the API instead. The first call lists each endpoint's `endpointId` and `roleArn`, and the
@@ -499,7 +505,7 @@ without a gap:
 
    The answer has the `issuer`, the `audience`, and the `trustPolicy` and `permissionsPolicy` as text. **Look at the
    issuer.** It should be `https://sts.windows.net/<tenant ID>/`. If it ends in `/v2.0`, the registration gives version
-   2 tokens, which the version you're upgrading to refuses, so correct that first. In AWS IAM, add the audience to
+   2 tokens, which the version you're upgrading to refuses, so go back to step 1. In AWS IAM, add the audience to
    the identity provider for that issuer. If the account has none for it, add one: the provider you made for the old
    audience can be for another issuer. Then replace the role's trust policy with `trustPolicy`. The permissions
    policy stays the same. A renewal that falls between steps 1 and 2 fails, and MOSAIC tries it again.

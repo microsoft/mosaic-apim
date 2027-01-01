@@ -232,7 +232,9 @@ federation first; MOSAIC does not create billing infrastructure or grant itself 
   (`billing_federation_audience` in Terraform) to the application ID URI of an app registration you
   make for it. Provisioning doesn't make one. Empty by default, and then the API has no such setting.
   `MOSAIC_AWS_FEDERATION_AUDIENCE` (`aws_federation_audience`) works the same way for
-  [renewing Bedrock keys](model-endpoints.md#renew-a-bedrock-key-automatically).
+  [renewing Bedrock keys](model-endpoints.md#renew-a-bedrock-key-automatically). On an installation that's
+  already running, provisioning with azd for either one
+  [puts placeholder images back](upgrades.md#when-provisioning-is-required).
 - The worker prepares **drafts only**. Review normalized evidence, exclusions, deployment
   bindings and effective date before **Publish rates**. The UTC approval date is the default;
   backdating can change reported spend and budget blocking at the next budget check.

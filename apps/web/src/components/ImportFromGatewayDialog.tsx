@@ -37,27 +37,40 @@ import {
 import { completeWorkspaceNavigation } from './WorkspaceLeaveGuard'
 import styles from './ImportFromGatewayDialog.module.css'
 
-export type ImportKind = 'apis' | 'mcpServers'
+export type ImportKind = 'apis' | 'mcpServers' | 'governedApis'
 
-/** The subset of a candidate this dialog renders, shared by both resource kinds. */
+/** The subset of a candidate this dialog renders, shared by every resource kind. */
 interface Candidate {
   apiName: string
   displayName: string
   path: string
   recommended: boolean
   alreadyImported: boolean
-  /** Right-hand detail column: an AI kind for APIs, a transport for MCP servers. */
+  /** Right-hand detail column: an AI kind for model APIs, a transport for MCP servers. */
   detail: string
+  /** Why this one can't be picked, when it is managed as another kind. */
+  elsewhere?: string
   signals: string[]
 }
 
 const COPY: Record<
   ImportKind,
-  { title: string; noun: string; plural: string; empty: string; unsynced: string }
+  { title: string; noun: string; singular: string; plural: string; empty: string; unsynced: string }
 > = {
   apis: {
+    title: 'Import model APIs from a gateway',
+    noun: 'Model API',
+    singular: 'model API',
+    plural: 'model APIs',
+    empty: 'MOSAIC did not observe any APIs on this gateway.',
+    unsynced:
+      'This gateway has not been synchronised yet. Sync it so MOSAIC imports what the gateway ' +
+      'actually contains.',
+  },
+  governedApis: {
     title: 'Import APIs from a gateway',
     noun: 'API',
+    singular: 'API',
     plural: 'APIs',
     empty: 'MOSAIC did not observe any APIs on this gateway.',
     unsynced:
@@ -67,12 +80,19 @@ const COPY: Record<
   mcpServers: {
     title: 'Import MCP servers from a gateway',
     noun: 'MCP server',
+    singular: 'MCP server',
     plural: 'MCP servers',
     empty: 'MOSAIC did not observe any MCP servers on this gateway.',
     unsynced:
       'This gateway has not been synchronised yet. Sync it so MOSAIC imports what the gateway ' +
       'actually contains.',
   },
+}
+
+const IMPORTED_QUERY: Record<ImportKind, string> = {
+  apis: 'model-apis',
+  governedApis: 'governed-apis',
+  mcpServers: 'mcp-servers',
 }
 
 interface ImportFromGatewayProps {
@@ -161,6 +181,35 @@ function ImportFromGatewaySession({
           })),
         }
       }
+      if (kind === 'governedApis') {
+        const result = await api.listGovernedApiCandidates(gatewayId)
+        return {
+          unsupported: false,
+          candidates: result.candidates.map((item) => ({
+            apiName: item.apiName,
+            displayName: item.displayName,
+            path: item.path,
+            recommended: false,
+            alreadyImported: item.governedAs === 'api',
+            elsewhere:
+              item.governedAs === 'modelApi'
+                ? 'Managed under Models'
+                : item.governedAs === 'mcpServer'
+                  ? 'Managed under MCPs'
+                  : undefined,
+            // A product can also let callers in without a key, and this list doesn't have the products.
+            detail: `${item.operationCount} operation${item.operationCount === 1 ? '' : 's'}${item.subscriptionRequired ? '' : ' · No key required'}`,
+            signals: [
+              ...(!item.governedAs && item.aiKind !== 'none'
+                ? [`Looks like a model API (${AI_KIND_LABELS[item.aiKind]}). It usually belongs in Models.`]
+                : []),
+              ...(item.inLatestSync === true
+                ? []
+                : ['The last sync couldn\'t confirm that this API is still on the gateway.']),
+            ],
+          })),
+        }
+      }
       const result = await api.listImportableMcpServers(gatewayId)
       return {
         unsupported: result.support === 'unavailable',
@@ -218,10 +267,12 @@ function ImportFromGatewaySession({
     mutationFn: async (apiNames: string[]) =>
       kind === 'apis'
         ? await api.importModelApis(gatewayId, apiNames)
-        : await api.importMcpServers(gatewayId, apiNames),
+        : kind === 'governedApis'
+          ? await api.importGovernedApis(gatewayId, apiNames)
+          : await api.importMcpServers(gatewayId, apiNames),
     onSuccess: async (imported) => {
       await queryClient.invalidateQueries({
-        queryKey: [kind === 'apis' ? 'model-apis' : 'mcp-servers'],
+        queryKey: [IMPORTED_QUERY[kind]],
       })
       await queryClient.invalidateQueries({ queryKey: ['import-candidates'] })
       onImported(imported.length)
@@ -254,7 +305,7 @@ function ImportFromGatewaySession({
     })
   }
 
-  const selectable = candidates.filter((item) => !item.alreadyImported)
+  const selectable = candidates.filter((item) => !item.alreadyImported && !item.elsewhere)
   const selectedCount = selected.size
   const selectedGateway = gatewayOptions.find((item) => item.id === gatewayId)
   const neverSynced = selectedGateway !== undefined && !selectedGateway.lastSyncedAt
@@ -275,8 +326,8 @@ function ImportFromGatewaySession({
           <WorkspaceDialogContent>
             <div className={styles.intro}>
               <Text>
-                Importing records that MOSAIC governs {selectedCount === 1 ? 'this' : 'these'}{' '}
-                {copy.plural}. It creates nothing in Azure and changes no API Management
+                Importing records that MOSAIC governs{' '}
+                {selectedCount === 1 ? `this ${copy.singular}` : `these ${copy.plural}`}. It creates nothing in Azure and changes no API Management
                 configuration.
               </Text>
             </div>
@@ -378,7 +429,7 @@ function ImportFromGatewaySession({
                               checked={
                                 candidate.alreadyImported || selected.has(candidate.apiName)
                               }
-                              disabled={candidate.alreadyImported}
+                              disabled={candidate.alreadyImported || Boolean(candidate.elsewhere)}
                               onChange={(_, data) =>
                                 toggle(candidate.apiName, data.checked === true)
                               }
@@ -409,7 +460,9 @@ function ImportFromGatewaySession({
                           <TableCell>
                             <div className={styles.nameCell}>
                               <Text size={200}>{candidate.detail}</Text>
-                              {candidate.alreadyImported ? (
+                              {candidate.elsewhere ? (
+                                <Badge appearance="outline">{candidate.elsewhere}</Badge>
+                              ) : candidate.alreadyImported ? (
                                 <Badge appearance="tint" className={styles.importedBadge}>
                                   Already imported
                                 </Badge>

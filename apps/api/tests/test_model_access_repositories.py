@@ -240,6 +240,17 @@ async def test_a_lock_says_who_took_it_and_when(store: str) -> None:
     assert taken == sorted(taken)
 
 
+async def test_the_memory_store_forgets_when_a_lock_was_taken_once_it_is_released() -> None:
+    repository = InMemoryGatewayRepository()
+    await repository.acquire_publication_lock("tenant", "publication", "first")
+    await repository.acquire_publication_lock("tenant", "other", "second")
+    with pytest.raises(ConflictError):
+        await repository.release_publication_lock("tenant", "publication", "second")
+    assert set(repository.publication_locks_taken_at) == set(repository.publication_locks)
+    await repository.release_publication_lock("tenant", "publication", "first")
+    assert set(repository.publication_locks_taken_at) == {("tenant", "other")}
+
+
 async def test_a_cosmos_lock_without_a_time_still_says_who_holds_it() -> None:
     cosmos = Cosmos()
     repository = gateway_repository(cosmos)

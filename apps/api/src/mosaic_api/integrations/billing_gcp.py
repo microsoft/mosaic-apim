@@ -714,8 +714,7 @@ class GcpBillingConnector:
             raise UpstreamAuthorizationError(
                 f"Google service account impersonation failed for {email} "
                 f"(HTTP {response.status_code}): {err_msg}. Ensure the federated identity holds "
-                "roles/iam.workloadIdentityUser (and roles/iam.serviceAccountTokenCreator) on the "
-                "service account.",
+                "roles/iam.workloadIdentityUser on the service account.",
                 details={
                     "httpStatus": response.status_code,
                     "serviceAccountEmail": email,
