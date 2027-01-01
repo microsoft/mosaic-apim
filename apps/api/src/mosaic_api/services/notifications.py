@@ -136,12 +136,12 @@ def notification_title(event: NotificationEvent) -> str:
         event.subject.integration == ADOPTION_INTEGRATION
         and event.event_type == NotificationEventType.REQUEST_PENDING_REVIEW
     ):
-        return "MOSAIC: A new model needs your review"
+        return f"MOSAIC: {_new_model(event)} is new and needs your review"
     if (
         event.subject.integration == ADOPTION_INTEGRATION
         and event.event_type == NotificationEventType.GRANT_CREATED
     ):
-        return "MOSAIC: A new model was added to a cost center"
+        return f"MOSAIC: {_new_model(event)} was added to a cost center"
     if event.subject.review_kind == "costCenterMembership":
         return "MOSAIC: Cost center membership request needs your review"
     if event.subject.review_kind == "resourceAccess":
@@ -153,6 +153,12 @@ def notification_title(event: NotificationEvent) -> str:
     if event.subject.request_kind == "costCenter":
         return "MOSAIC: Cost center " + str(event.event_type).replace(".", " ")
     return "MOSAIC: " + str(event.event_type).replace(".", " · ").replace("_", " ")
+
+
+def _new_model(event: NotificationEvent) -> str:
+    """The model's name, so that several of these notices in a list can be told apart."""
+
+    return (event.data.resource_name or "A model")[:120]
 
 
 def notification_summary(event: NotificationEvent) -> str:
