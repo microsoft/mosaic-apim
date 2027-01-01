@@ -1,0 +1,133 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Lets one MOSAIC installation read the files in one folder of one S3 bucket: an AWS cost and usage
+  export. It can't change anything, and can't read anything else in the account. MOSAIC signs in with
+  its own Microsoft Entra identity, so no AWS key is made or stored. See docs/billing-access-setup.md.
+
+Parameters:
+  EntraTenantId:
+    Type: String
+    Description: The ID of the Microsoft Entra tenant that MOSAIC's API runs in.
+    AllowedPattern: "^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$"
+    ConstraintDescription: Enter the tenant ID in lowercase, such as 11111111-2222-3333-4444-555555555555.
+  MosaicObjectId:
+    Type: String
+    Description: The object (principal) ID of the managed identity of MOSAIC's API. Only this identity may use the role.
+    AllowedPattern: "^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$"
+    ConstraintDescription: Enter the object ID in lowercase. It isn't the application ID.
+  Audience:
+    Type: String
+    Description: >-
+      The application ID URI that MOSAIC signs in to AWS with, such as api://<application ID>. That's OIDC Audience on
+      the AWS connection if you enter one there, and otherwise MOSAIC_BILLING_FEDERATION_AUDIENCE.
+    # Entra's own token-exchange audience is refused here as in MOSAIC: in any case, with any suffix.
+    AllowedPattern: "^api://(?!(?i:AzureADTokenExchange))[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+    ConstraintDescription: >-
+      Enter the application ID URI of an app registration made for this. MOSAIC refuses Entra's own token-exchange
+      audience.
+  BucketName:
+    Type: String
+    Description: The S3 bucket the export is delivered to. Create the stack in the account that owns it.
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+  ExportFolder:
+    Type: String
+    Description: The folder in the bucket that holds the export, without a slash at either end. Use one for nothing else.
+    AllowedPattern: "^[A-Za-z0-9!_.'()-]+(/[A-Za-z0-9!_.'()-]+)*$"
+    ConstraintDescription: Enter a folder such as billing/mosaic. It can't be empty, because MOSAIC would then get the whole bucket.
+  KmsKeyArn:
+    Type: String
+    Default: ""
+    Description: Only if the export is encrypted with a KMS key of your own. The key's ARN. The key's policy has to allow this account's roles too.
+    AllowedPattern: "^$|^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$"
+  ExistingProviderArn:
+    Type: String
+    Default: ""
+    Description: Only if this account already has an IAM identity provider for this tenant. Its ARN. AWS allows one for each address.
+    AllowedPattern: "^$|^arn:aws[a-z-]*:iam::[0-9]{12}:oidc-provider/sts\\.windows\\.net/[0-9a-f-]{36}/$"
+  RoleName:
+    Type: String
+    Default: mosaic-billing-reader
+    Description: The name of the role. Never use the role that renews a Bedrock key.
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+
+Conditions:
+  MakesProvider: !Equals [!Ref ExistingProviderArn, ""]
+  HasKmsKey: !Not [!Equals [!Ref KmsKeyArn, ""]]
+
+Resources:
+  EntraProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakesProvider
+    # Another role may come to use it, such as one that renews a Bedrock key. So deleting the stack
+    # leaves it. A stack that fails to be created takes it away again.
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      Url: !Sub "https://sts.windows.net/${EntraTenantId}/"
+      ClientIdList:
+        - !Ref Audience
+
+  BillingReader:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Used by MOSAIC only, to read one AWS cost and usage export.
+      MaxSessionDuration: 3600
+      # Text, because a condition's name holds the tenant ID and a key in YAML can't be computed.
+      # Both conditions matter. The audience alone would let in any identity in the tenant.
+      AssumeRolePolicyDocument: !Sub
+        - |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Principal": {"Federated": "${Provider}"},
+                "Action": "sts:AssumeRoleWithWebIdentity",
+                "Condition": {
+                  "StringEquals": {
+                    "sts.windows.net/${EntraTenantId}/:aud": "${Audience}",
+                    "sts.windows.net/${EntraTenantId}/:sub": "${MosaicObjectId}"
+                  }
+                }
+              }
+            ]
+          }
+        - Provider: !If [MakesProvider, !Ref EntraProvider, !Ref ExistingProviderArn]
+      Policies:
+        - PolicyName: read-one-export
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListTheFolder
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketName}"
+                Condition:
+                  StringLike:
+                    s3:prefix: !Sub "${ExportFolder}/*"
+              - Sid: ReadItsFiles
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketName}/${ExportFolder}/*"
+              - !If
+                - HasKmsKey
+                - Sid: DecryptThemThroughS3
+                  Effect: Allow
+                  Action: kms:Decrypt
+                  Resource: !Ref KmsKeyArn
+                  Condition:
+                    StringLike:
+                      kms:ViaService: !Sub "s3.*.${AWS::URLSuffix}"
+                - !Ref AWS::NoValue
+
+Outputs:
+  RoleArn:
+    Description: Enter this in MOSAIC as IAM Role ARN.
+    Value: !GetAtt BillingReader.Arn
+  Bucket:
+    Description: Enter this in MOSAIC as S3 CUR Bucket.
+    Value: !Ref BucketName
+  Folder:
+    Description: Enter this in MOSAIC as S3 Prefix.
+    Value: !Ref ExportFolder

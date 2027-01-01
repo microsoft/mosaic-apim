@@ -270,6 +270,35 @@ async def test_a_batch_that_arrives_just_before_the_release_is_there_for_the_nex
     assert await stores.first_class() == "Best"
 
 
+async def test_a_release_leaves_a_lease_the_same_owner_has_taken_again() -> None:
+    """A budget check uses one owner for all its checks, and two can overlap once one runs out.
+
+    The second takes the lease over between the first one's read and its delete.
+    """
+
+    stores = Stores("cosmos")
+    await lease_fence(stores.gateways)
+    # The first check took it a while ago, and it has run out.
+    stores.desired.items[LEASE].update(createdAt=NOW.isoformat(), expiresAt=NOW.isoformat())
+    delete = stores.desired.delete_item
+    taken: list[dict[str, Any]] = []
+
+    async def after_a_takeover(**values: Any) -> None:
+        if not taken:
+            await stores.gateways.acquire_scope_lease(
+                TENANT, ADOPTION_SCOPE, "writer", lease_seconds=60
+            )
+            taken.append(dict(stores.desired.items[LEASE]))
+        await delete(**values)
+
+    stores.desired.delete_item = after_a_takeover
+    await stores.release()
+    assert stores.desired.items[LEASE] == taken[0]
+    # Nobody else can start while the second one still holds it.
+    with pytest.raises(ConflictError, match="already in progress"):
+        await lease_fence(stores.gateways, "another")
+
+
 async def test_a_release_gives_up_on_a_lease_that_never_stops_changing() -> None:
     """It expires by itself, so letting go of it never holds anyone up for longer than that."""
 

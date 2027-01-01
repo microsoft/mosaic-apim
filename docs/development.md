@@ -134,7 +134,7 @@ Budgets and their email have these. See [Budgets and alerts](budgets-and-alerts.
 | `MOSAIC_AWS_FEDERATION_AUDIENCE` | Empty | The application ID URI MOSAIC asks Microsoft Entra for a token for when it signs in to an AWS role, to [renew a Bedrock key](model-endpoints.md#renew-a-bedrock-key-automatically) or read AWS's model list, such as `api://<application ID>`. The role's trust policy names it. Empty means that it doesn't sign in to one. |
 | `MOSAIC_BILLING_REFRESH_ENABLED` | `true` | Poll in-flight billing acquisitions and run explicitly opted-in monthly draft schedules. Never publishes rates. |
 | `MOSAIC_BILLING_REFRESH_INTERVAL_SECONDS` | `300` | Billing worker tick, 30–86,400 seconds. Durable schedules also need an always-on API host; see [billing operations](pricing.md#schedules-late-data-and-recovery). |
-| `MOSAIC_BILLING_FEDERATION_AUDIENCE` | Empty | The application ID URI MOSAIC asks Microsoft Entra for a token for when it [reads AWS or Google bills without a stored key](pricing.md#connections-and-least-privilege), such as `api://<application ID>`. Empty means that it doesn't sign in that way. |
+| `MOSAIC_BILLING_FEDERATION_AUDIENCE` | Empty | The application ID URI MOSAIC asks Microsoft Entra for a token for when it [reads AWS or Google bills without a stored key](billing-access-setup.md), such as `api://<application ID>`. Empty means that it doesn't sign in that way. |
 | `MOSAIC_BUDGET_INTERVAL_SECONDS` | `900` | How often every budget is checked, from 60 to 86,400 seconds. |
 | `MOSAIC_BUDGET_FAST_INTERVAL_SECONDS` | `300` | How often a budget at 90% or more, with a threshold or a block to come, is checked, from 60 to 3,600 seconds. |
 

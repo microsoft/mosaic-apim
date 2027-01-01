@@ -167,7 +167,7 @@ from mosaic_api.services import (
 )
 from mosaic_api.services.adoption_review import AdoptionReviewService
 from mosaic_api.services.analytics import AnalyticsService
-from mosaic_api.services.anthropic_rules import billing_connection_with_rule
+from mosaic_api.services.anthropic_rules import billing_connections_with_rule
 from mosaic_api.services.appearance import AppearanceService
 from mosaic_api.services.approval_ai import ApprovalAiService, HttpGovernedApprovalModel
 from mosaic_api.services.approval_events import GrantNotificationRecipientResolver
@@ -588,7 +588,7 @@ def create_app(
         model_endpoint_service = ModelEndpointService(
             endpoint_repository,
             gateway_repository=gateway_repository,
-            billing_rule_user=partial(billing_connection_with_rule, pricing_repository),
+            billing_rule_users=partial(billing_connections_with_rule, pricing_repository),
             client_factory=lambda resource: CognitiveServicesClient(
                 azure_clients.arm_for(resource), resource
             ),
@@ -674,6 +674,7 @@ def create_app(
             environment_repository=environment_repository,
             cost_center_repository=cost_center_repository,
             blocked_list=blocked_list,
+            billing_rule_users=partial(billing_connections_with_rule, pricing_repository),
         )
         mcp_publishing_service = McpPublishingService(
             gateway_repository,

@@ -883,6 +883,37 @@ async def test_a_model_that_was_never_linked_is_not_offered_after_an_unpublish(
     assert not model_api_offered(after, publication)
 
 
+@pytest.mark.parametrize("record_linked", [False, True])
+async def test_a_grant_shows_revoked_after_an_unpublish_that_had_to_link_the_model(
+    harness: Harness, record_linked: bool
+) -> None:
+    """A grant finds its publication only when the record and the publication name each other.
+
+    The two are saved one after the other, so a stop in between leaves the record's side only.
+    """
+
+    grant = await harness.grant()
+    await harness.govern()
+    await harness.apply()
+    record = await _imported_not_linked(harness)
+    if record_linked:
+        harness.gateways.model_apis[record.id] = record.model_copy(
+            update={"publication_id": harness.publication_id}
+        )
+    # Without the link, nobody can tell whether the gateway still takes the grant.
+    assert (await harness.grants.get_entitlement(ACTOR, grant.id)).runtime is None
+
+    run = await reviewed_unpublish(harness.service, ACTOR, harness.publication_id)
+    await harness.service.wait_for_idle()
+    assert (await harness.service.get_run(ACTOR, run.id)).status == PublishRunStatus.SUCCEEDED
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    after = harness.gateways.model_apis[record.id]
+    assert (publication.model_api_id, after.publication_id) == (record.id, publication.id)
+    assert after.created_at == record.created_at and publication.unpublished_at is not None
+    shown = await harness.grants.get_entitlement(ACTOR, grant.id)
+    assert shown.runtime is not None and shown.runtime.status == "revoked"
+
+
 async def test_an_unpublish_does_not_bring_back_a_removed_catalog_record(harness: Harness) -> None:
     before = await _imported_not_linked(harness)
     await harness.gateway_service.delete_model_api(ACTOR, before.id)

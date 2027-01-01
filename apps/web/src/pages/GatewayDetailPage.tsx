@@ -863,13 +863,16 @@ function GatewayDetail({ gatewayId, embedded }: { gatewayId: string; embedded: b
               </MenuTrigger>
               <MenuPopover>
                 <MenuList>
-                  {/* Both entries hand off to the section that owns the resource, so the import
+                  {/* Every entry hands off to the section that owns the resource, so the import
                       workflow is the same wherever an administrator starts it. */}
                   <MenuItem onClick={() => navigate(`/models?import=${gatewayId}`)}>
-                    APIs
+                    Model APIs
                   </MenuItem>
                   <MenuItem onClick={() => navigate(`/mcps?import=${gatewayId}`)}>
                     MCP servers
+                  </MenuItem>
+                  <MenuItem onClick={() => navigate(`/apis?import=${gatewayId}`)}>
+                    APIs
                   </MenuItem>
                 </MenuList>
               </MenuPopover>

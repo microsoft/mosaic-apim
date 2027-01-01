@@ -58,6 +58,7 @@ const primaryLinks = [
   'Models',
   'Pools',
   'MCPs',
+  'APIs',
   'Identity',
   'Entitlements',
   'Cost centers',

@@ -53,7 +53,7 @@ from mosaic_api.repositories import InMemoryPricingRepository
 from mosaic_api.repositories.cosmos_pricing import CosmosPricingRepository
 from mosaic_api.services import anthropic_billing, anthropic_rules
 from mosaic_api.services.anthropic_billing import FETCH_BUSY
-from mosaic_api.services.anthropic_rules import RULE_SCOPE, billing_connection_with_rule
+from mosaic_api.services.anthropic_rules import RULE_SCOPE, billing_connections_with_rule
 from mosaic_api.services.billing_scheduler import BillingPricingScheduler
 from mosaic_api.services.pricing import PricingService
 from pydantic import ValidationError as SchemaError
@@ -192,7 +192,8 @@ def world() -> World:
 
 @pytest.fixture
 def both_sides(world: World) -> World:
-    world.keys.service._billing_rule_user = partial(billing_connection_with_rule, world.repository)
+    look = partial(billing_connections_with_rule, world.repository)
+    world.keys.service._billing_rule_users = look
     return world
 
 
@@ -895,7 +896,7 @@ async def test_a_name_that_says_nothing_hides_no_shared_rule(world: World, name:
     assert world.anthropic.sign_ins == []
 
     world.keys.endpoint_repository.endpoints.clear()
-    service._billing_rule_user = partial(billing_connection_with_rule, world.repository)
+    service._billing_rule_users = partial(billing_connections_with_rule, world.repository)
     [saved] = world.repository.anthropic_billing_connections.values()
     saved.name = name
     with pytest.raises(ConflictError, match="which can manage the whole Anthropic organization"):
@@ -944,15 +945,15 @@ async def test_an_endpoint_saves_nothing_once_its_lease_ran_out(
     both_sides: World, environment: str | None
 ) -> None:
     world, service = both_sides, both_sides.keys.service
-    look = service._billing_rule_user
+    look = service._billing_rule_users
 
-    async def slow(*asked: Any) -> str | None:
+    async def slow(*asked: Any) -> list[str]:
         found = await look(*asked)
         _run_out(world)
         await world.connect()
         return found
 
-    service._billing_rule_user = slow
+    service._billing_rule_users = slow
     with pytest.raises(ConflictError, match="This took too long"):
         await service.register(ACTOR, _create(_federation(ruleId=RULE), environment=environment))
     assert await service.list_endpoints(ACTOR) == []
@@ -1136,7 +1137,7 @@ def test_a_person_and_the_schedule_sign_in_as_the_same_identity() -> None:
         # The identity the AWS connection signs in as too: the API's own.
         aws = state.pricing_service._billing_connectors["aws"]
         assert connector._entra._credential is aws._azure_credential
-        assert state.model_endpoint_service._billing_rule_user is not None
+        assert state.model_endpoint_service._billing_rule_users is not None
 
 
 def test_in_azure_that_identity_is_the_one_its_host_gives_the_api() -> None:
