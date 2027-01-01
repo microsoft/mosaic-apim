@@ -43,9 +43,9 @@ FREE_THE_RULE = (
 REFUSED = (
     f"{WHY} To publish this model, make a new publication from an endpoint with a rule of its own, "
     f"because this one keeps its endpoint. Or {FREE_THE_RULE} review this one again. But if a "
-    "model was published from this endpoint before, the gateway may still have a token from this "
-    "rule. In that case, use the other endpoint, or don't apply until that token has run out, "
-    "up to 24 hours after you take the scope off."
+    "model was published with this rule before, from this endpoint or another, the gateway may "
+    "still have a token from this rule. In that case, use an endpoint with a rule of its own, or "
+    "don't apply until that token has run out, up to 24 hours after you take the scope off."
 )
 SETTINGS_REFUSED = (
     f"{WHY} To change this endpoint's Anthropic settings, {FREE_THE_RULE} try again. If a model "
@@ -240,6 +240,30 @@ async def test_a_published_model_that_came_to_share_the_rule_has_its_ways_out(
     assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
     # Why there's no reason to wait before applying: the old token is found as before.
     assert _token_keys(harness) == kept_under and len(kept_under) == 1
+
+
+async def test_endpoints_with_the_same_sign_in_settings_share_the_gateways_token(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Why the wait is for the rule, also for an endpoint that nothing was published from."""
+
+    _prove(monkeypatch)
+    harness, publication_id = await _publisher(world)
+
+    async def key_of(publication_id: str) -> str:
+        harness.apim.written.clear()
+        assert (await harness.apply(publication_id)).status == PublishRunStatus.SUCCEEDED
+        [key] = _token_keys(harness)
+        return key
+
+    async def key_from(name: str, **overrides: object) -> str:
+        settings = _federation((harness.gateway_id, APIM_PRINCIPAL_ID), **overrides)
+        endpoint = await harness.world.service.register(ACTOR, _create(settings, name=name))
+        return await key_of(await harness.publish(SONNET, model_endpoint_id=endpoint.id))
+
+    first = await key_of(publication_id)
+    assert await key_from("Same settings") == first
+    assert await key_from("Its own rule", ruleId="fdrl_01ItsOwn") != first
 
 
 async def test_every_connection_with_the_rule_is_named_and_has_to_go(

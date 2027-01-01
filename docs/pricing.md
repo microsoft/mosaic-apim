@@ -345,9 +345,10 @@ file. Nothing is published until you publish it.
   [an endpoint with a rule of its own](model-endpoints.md#sign-in-to-anthropic-without-a-key).
 - **Don't count on a change at Anthropic to end a token that a gateway already has.** The gateway can use it until it
   expires. That takes as long as the rule's token lifetime, which is 24 hours at most.
-- **If you unpublished a model, don't publish from the same endpoint again until that token has run out.** Count from when
-  you changed the rule's scope. The gateway keeps one token for all models that use the same sign-in settings, so the new
-  one would use it. If you don't want to wait, publish from an endpoint with a rule of its own.
+- **If a model was published with the rule before, don't publish a new one with it until that token has run out.** That
+  also goes for a model you unpublished and want back, and for any other endpoint with the same rule. Count from when you
+  changed the rule's scope. The gateway keeps one token for all models and endpoints with the same sign-in settings, so
+  the new one would use it. If you don't want to wait, publish from an endpoint with a rule of its own.
 - MOSAIC can't apply models that sign in this way yet, so no gateway it has published is affected today.
 - **A token is used for one check or one fetch.** It stays in memory and is never stored, logged or shown. If it runs
   out during a fetch, MOSAIC signs in once more and starts both reports again, and then gives up. So a month that takes
