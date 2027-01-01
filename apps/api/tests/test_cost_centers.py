@@ -36,6 +36,7 @@ from mosaic_api.cost_centers import (
     general_cost_center,
     may_charge,
     normalize_code,
+    resource_access_version,
 )
 from mosaic_api.domain import (
     DirectoryObject,
@@ -621,6 +622,28 @@ async def test_limits_are_saved_only_over_the_version_they_started_from(client: 
     # Without a version the list is replaced, as scripts have done until now.
     assert ok(client.put(f"{url}/limits", json={"limits": []}))["limits"] == []
     assert ok(client.get("/api/v1/cost-centers"))[0]["limitsVersion"]
+
+
+def test_the_version_of_access_names_what_it_holds_in_any_order() -> None:
+    def center(*access: tuple[str, str]) -> CostCenter:
+        return CostCenter.model_validate(
+            {
+                "id": "center",
+                "tenant_id": TENANT,
+                "name": "Research",
+                "code": "RES",
+                "resource_access": [
+                    {"resource": {"kind": "modelApi", "id": model}, "mode": mode}
+                    for model, mode in access
+                ],
+            }
+        )
+
+    one, two = ("model-1", "automatic"), ("model-2", "requestOnly")
+    version = resource_access_version(center(one, two))
+    assert resource_access_version(center(two, one)) == version
+    others = [center(), center(one), center(one, ("model-2", "automatic"))]
+    assert len({version, *map(resource_access_version, others)}) == 4
 
 
 async def test_limits_keep_resource_validation_and_exact_pool_scope(client: TestClient) -> None:
