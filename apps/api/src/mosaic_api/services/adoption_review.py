@@ -25,6 +25,7 @@ from mosaic_api.model_adoption import (
     AdoptionDismissal,
     AdoptionOutcome,
     AdoptionStatus,
+    CopiedLimits,
 )
 from mosaic_api.notifications import (
     NotificationAudience,
@@ -152,8 +153,9 @@ class AdoptionReviewService:
     async def check(self, actor: Actor, adoption_id: str) -> Adoption:
         """Decide again with today's facts and bounds, and save what comes of it.
 
-        The rule, access and limits stay as they were when the model was new. Only a rule that had
-        no limits to copy then looks for them again.
+        The rule and access stay as they were when the model was new, and so do the limits. Only a
+        blocked add whose rule copies another model's limits takes those the other model has now.
+        Once it's held, they stay as shown.
         """
 
         look = await self._look_again(actor, await self._open(actor, adoption_id))
@@ -312,8 +314,11 @@ class AdoptionReviewService:
         [facts] = await self._adoption.priced(
             actor.tenant_id, await self._adoption.classified(actor, published)
         )
-        if adoption.person is None and adoption.pool is None:
-            # There was nothing to copy. What there is now counts, or this could never be unblocked.
+        if adoption.status == AdoptionStatus.BLOCKED and isinstance(
+            adoption.rule.limits, CopiedLimits
+        ):
+            # Nobody was asked to approve these limits yet, and they may be what blocks it. So what
+            # the other model has now counts, or setting that right would never help.
             person, pool = rule_limits(adoption.rule, center)
             adoption = adoption.model_copy(update={"person": person, "pool": pool})
         proposal = Proposal(adoption.rule, adoption.access, adoption.person, adoption.pool)

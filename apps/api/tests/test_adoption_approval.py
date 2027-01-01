@@ -231,6 +231,22 @@ async def test_what_had_nothing_to_copy_is_blocked_until_a_limit_comes_back(
     assert [item.code for item in high.checks if item.result == "block"] == ["limitTooHigh"]
 
 
+async def test_lowering_a_copied_limit_that_was_too_high_unblocks_the_model(bench: Bench) -> None:
+    source = EntitlementResource(kind="modelApi", id=bench.model_id)
+    much, less = PooledQuota(monthly_tokens=900), PooledQuota(monthly_tokens=700)
+    await bench.switch(True, max_pooled_monthly_tokens=800)
+    await bench.change_center(limits=[CostCenterLimit(resource=source, pool=much)])
+    add = await held_in(bench, CENTER, limits={"kind": "copy", "resource": source.model_dump()})
+    assert (add.status, add.pool) == ("blocked", much)
+    await bench.change_center(limits=[CostCenterLimit(resource=source, pool=less)])
+    # Approving what was shown before adds nothing, and saves what there is to approve now.
+    assert (await refused(bench, add))["reason"] == "adoptionChanged"
+    now = await bench.review.get(ACTOR, add.id)
+    assert (now.status, now.pool) == ("held", less)
+    assert (await bench.review.check(ACTOR, add.id)).digest == now.digest
+    assert (await approve(bench, now)).pool == less
+
+
 async def test_a_limit_that_came_back_is_the_one_that_is_shown_and_added(bench: Bench) -> None:
     source = EntitlementResource(kind="modelApi", id=bench.model_id)
     add = await held_in(bench, CENTER, limits={"kind": "copy", "resource": source.model_dump()})
