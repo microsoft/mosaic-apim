@@ -212,6 +212,23 @@ async def test_a_tightened_bound_stops_an_approval_until_it_is_loosened(bench: B
     assert (await approve(bench, checked)).status == "added"
 
 
+async def test_a_limit_to_copy_that_comes_back_unblocks_what_waited_for_it(bench: Bench) -> None:
+    source = EntitlementResource(kind="modelApi", id=bench.model_id)
+    add = await held_in(bench, CENTER, limits={"kind": "copy", "resource": source.model_dump()})
+    assert (add.status, add.person, add.pool) == ("blocked", None, None)
+    assert "nothingToCopy" in {item.code for item in add.checks}
+    first, later = PooledQuota(monthly_tokens=700), PooledQuota(monthly_tokens=900)
+    await bench.change_center(limits=[CostCenterLimit(resource=source, pool=first)])
+    checked = await bench.review.check(ACTOR, add.id)
+    assert (checked.status, checked.pool) == ("held", first) and checked.digest != add.digest
+    # Once it has limits they stay as they were shown, whatever the other model gets.
+    await bench.change_center(limits=[CostCenterLimit(resource=source, pool=later)])
+    assert (await approve(bench, checked)).status == "added"
+    assert {item.resource.id: item.pool for item in (await center(bench)).limits} == {
+        source.id: later, add.resource.id: first,
+    }
+
+
 @pytest.mark.parametrize("mode", ["hold", "add"])
 async def test_a_model_whose_class_was_taken_away_is_not_approved_until_it_has_it_back(
     bench: Bench, mode: str

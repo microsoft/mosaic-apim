@@ -42,6 +42,7 @@ from mosaic_api.repositories.model_adoption import CHANGED, ModelAdoptionReposit
 from mosaic_api.services.adoption_rules import (
     Proposal,
     has_settings,
+    rule_limits,
     rule_since,
     with_decision,
     with_history,
@@ -151,7 +152,8 @@ class AdoptionReviewService:
     async def check(self, actor: Actor, adoption_id: str) -> Adoption:
         """Decide again with today's facts and bounds, and save what comes of it.
 
-        The rule, access and limits stay as they were when the model was new.
+        The rule, access and limits stay as they were when the model was new. Only a rule that had
+        no limits to copy then looks for them again.
         """
 
         look = await self._look_again(actor, await self._open(actor, adoption_id))
@@ -310,6 +312,10 @@ class AdoptionReviewService:
         [facts] = await self._adoption.priced(
             actor.tenant_id, await self._adoption.classified(actor, published)
         )
+        if adoption.person is None and adoption.pool is None:
+            # There was nothing to copy. What there is now counts, or this could never be unblocked.
+            person, pool = rule_limits(adoption.rule, center)
+            adoption = adoption.model_copy(update={"person": person, "pool": pool})
         proposal = Proposal(adoption.rule, adoption.access, adoption.person, adoption.pool)
         refused = [
             *await self._adoption.stale_limits(center, records),
