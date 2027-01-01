@@ -737,6 +737,29 @@ async def test_a_grant_left_on_after_its_access_was_taken_away_is_turned_off(ben
     assert not grant.enabled
 
 
+async def test_access_that_is_taken_away_while_its_grant_is_made_is_not_done(bench: Bench) -> None:
+    """The edit's own sync failed, so the grant is still on, and someone has to turn it off."""
+
+    add = await automatic(bench)
+    sync = await without_a_grant(bench, add)
+
+    async def taken_away(*args: Any) -> Any:
+        found = await sync(*args)
+        await request_only(bench, add)
+        return found
+
+    bench.grants.sync_cost_center_access = taken_away  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is False
+    [grant] = await grants(bench)
+    assert grant.enabled
+    bench.grants.sync_cost_center_access = sync  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is None
+    [grant] = await grants(bench)
+    assert not grant.enabled
+
+
 async def test_access_that_is_given_back_meanwhile_is_still_to_come(bench: Bench) -> None:
     add = await automatic(bench)
     sync = await without_a_grant(bench, add)
@@ -964,6 +987,33 @@ async def test_slow_grants_leave_time_for_new_models(
         await bench.worker.run()
     # Nothing is started after 100 seconds. The one that was under way then was finished.
     assert len(tried) == 2 and len(await bench.events()) == 1
+
+
+async def test_a_sync_that_hangs_is_given_up_and_goes_last(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await waiting_centers(bench, 2)
+    await bench.classify("small")
+    monkeypatch.setattr(adoption_worker, "GRANTS_WITHIN_SECONDS", 0.2)
+    sync, tried = bench.grants.sync_cost_center_access, list[str]()
+
+    async def hangs(actor: Any, center_id: str) -> Any:
+        tried.append(center_id)
+        if center_id == "center-00":
+            await asyncio.Event().wait()
+        return await sync(actor, center_id)
+
+    bench.grants.sync_cost_center_access = hangs  # type: ignore[method-assign]
+    async with asyncio.timeout(5):
+        with pytest.raises(RuntimeError, match="1 cost centers"):
+            await bench.worker.run()
+    # The new model got its turn, and the next run starts with the other one.
+    assert tried == ["center-00"] and len(await bench.events()) == 1
+    tried.clear()
+    async with asyncio.timeout(5):
+        with pytest.raises(RuntimeError):
+            await bench.worker.run()
+    assert tried[0] == "center-01"
 
 
 async def test_the_list_of_what_waits_starts_with_the_oldest(bench: Bench) -> None:
