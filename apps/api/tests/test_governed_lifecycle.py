@@ -3,7 +3,8 @@
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
 from typing import Any, cast
 
 import httpx
@@ -34,6 +35,7 @@ from mosaic_api.domain import (
     GroupCreate,
     ImportRequest,
     ModelAccessSettings,
+    ModelApi,
     ModelApiCatalogUpdate,
     ModelEndpointCreate,
     PrincipalCreate,
@@ -67,7 +69,11 @@ from mosaic_api.repositories import (
 from mosaic_api.services.cost_centers import CostCenterService
 from mosaic_api.services.directory import Actor, DirectoryService
 from mosaic_api.services.entitlements import EntitlementService
-from mosaic_api.services.model_access import gateway_mutation_scope, publication_lock
+from mosaic_api.services.model_access import (
+    gateway_mutation_scope,
+    model_api_offered,
+    publication_lock,
+)
 from mosaic_api.services.portal_access import PortalAccessService
 from mosaic_api.services.publishing import PublishingService
 
@@ -703,6 +709,218 @@ async def test_managed_objects_and_binding_cannot_be_forgotten(harness: Harness)
     assert f"subscriptions/{harness.subscription(grant)}" in harness.apim.write_paths("DELETE")
     await harness.grants.delete_entitlement(ACTOR, grant.id)
     await harness.directory_service.delete_principal(ACTOR, grant.subject.id)
+
+
+async def _imported_not_linked(harness: Harness) -> ModelApi:
+    """The published API's catalog record, as an import leaves it before anyone links it."""
+
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    await harness.gateways.record_publication_state(
+        publication.model_copy(update={"model_api_id": None})
+    )
+    record = harness.gateways.model_apis[harness.model_id].model_copy(
+        update={
+            "publication_id": None,
+            "imported_from_snapshot_id": "snapshot",
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+        }
+    )
+    harness.gateways.model_apis[record.id] = record
+    return record
+
+
+@pytest.mark.parametrize("applying", [False, True])
+async def test_a_model_removed_while_it_is_linked_comes_back_as_a_new_one(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, applying: bool
+) -> None:
+    """Written over the removal, it would have its old creation time, and its old class."""
+
+    before = await _imported_not_linked(harness)
+    removed = False
+
+    def removed_first(name: str) -> None:
+        write = getattr(harness.gateways, name)
+
+        async def act(record: ModelApi, event: AuditEvent) -> ModelApi:
+            nonlocal removed
+            if not removed:
+                removed = True
+                await harness.gateway_service.delete_model_api(ACTOR, before.id)
+            return cast(ModelApi, await write(record, event))
+
+        monkeypatch.setattr(harness.gateways, name, act)
+
+    # Whichever way the record is written, it was removed just before.
+    removed_first("save_model_api")
+    removed_first("replace_model_api")
+    if applying:
+        assert (await harness.apply()).status == PublishRunStatus.SUCCEEDED
+    else:
+        await harness.service.link_model_api(ACTOR, harness.publication_id)
+
+    assert removed
+    after = harness.gateways.model_apis[before.id]
+    assert after.created_at > before.created_at
+    assert after.publication_id == harness.publication_id
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    assert publication.model_api_id == before.id
+
+
+async def test_a_model_imported_while_it_is_linked_keeps_its_creation_time(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Made new over the import, a class given to it in between would stop counting."""
+
+    imported = await _imported_not_linked(harness)
+    imported = imported.model_copy(update={"summary": "Their words"})
+    await harness.gateway_service.delete_model_api(ACTOR, imported.id)
+    read = harness.gateways.get_model_api
+
+    async def then_imported(tenant_id: str, model_api_id: str) -> ModelApi | None:
+        monkeypatch.setattr(harness.gateways, "get_model_api", read)
+        found = await read(tenant_id, model_api_id)
+        assert found is None
+        harness.gateways.model_apis[imported.id] = imported
+        return found
+
+    monkeypatch.setattr(harness.gateways, "get_model_api", then_imported)
+    linked = await harness.service.link_model_api(ACTOR, harness.publication_id)
+
+    assert harness.gateways.model_apis[imported.id].created_at == imported.created_at
+    assert linked.created_at == imported.created_at and linked.summary == "Their words"
+    assert linked.publication_id == harness.publication_id
+
+
+async def test_an_edit_made_while_a_model_is_linked_is_kept(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = await _imported_not_linked(harness)
+    replace = harness.gateways.replace_model_api
+
+    async def edited_first(record: ModelApi, event: AuditEvent) -> ModelApi:
+        monkeypatch.setattr(harness.gateways, "replace_model_api", replace)
+        await harness.gateway_service.update_model_api_catalog(
+            ACTOR, before.id, ModelApiCatalogUpdate(visibility="catalog", summary="New words")
+        )
+        return await replace(record, event)
+
+    monkeypatch.setattr(harness.gateways, "replace_model_api", edited_first)
+    linked = await harness.service.link_model_api(ACTOR, harness.publication_id)
+    assert linked.summary == "New words"
+    assert linked.created_at == before.created_at
+
+
+async def test_an_apply_never_fails_because_a_catalog_record_keeps_changing(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gateway has changed by then, and failing would put everyone's access back."""
+
+    before = await _imported_not_linked(harness)
+    calls = 0
+
+    async def changed_again(_record: ModelApi, _event: AuditEvent) -> ModelApi:
+        nonlocal calls
+        calls += 1
+        raise ConflictError("The model API changed; reload it and try again")
+
+    monkeypatch.setattr(harness.gateways, "replace_model_api", changed_again)
+    assert (await harness.apply()).status == PublishRunStatus.SUCCEEDED
+    assert calls == 2
+    assert harness.gateways.model_apis[before.id] == before
+    # Asked for by hand, it says so, and nothing is lost by trying again.
+    with pytest.raises(ConflictError, match="try again"):
+        await harness.service.link_model_api(ACTOR, harness.publication_id)
+    monkeypatch.undo()
+    linked = await harness.service.link_model_api(ACTOR, harness.publication_id)
+    assert linked.publication_id == harness.publication_id
+
+
+@pytest.mark.parametrize("name", [str, str.upper])
+async def test_an_import_waits_for_the_publication_however_its_name_is_written(
+    harness: Harness, name: Callable[[str], str]
+) -> None:
+    """API Management ignores case in names, so an import finds the API either way."""
+
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    await harness.gateways.acquire_publication_lock(TENANT, publication.id, "an-apply")
+    with pytest.raises(ConflictError) as busy:
+        await harness.gateway_service.import_model_apis(
+            ACTOR, publication.gateway_id, ImportRequest(api_names=[name(publication.api_name)])
+        )
+    assert busy.value.details["id"] == publication.id
+
+
+async def test_a_model_that_was_never_linked_is_not_offered_after_an_unpublish(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As an import it would be, although the gateway doesn't serve it any more."""
+
+    before = await _imported_not_linked(harness)
+    replace = harness.gateways.replace_model_api
+
+    async def changed_again(_record: ModelApi, _event: AuditEvent) -> ModelApi:
+        raise ConflictError("The model API changed; reload it and try again")
+
+    monkeypatch.setattr(harness.gateways, "replace_model_api", changed_again)
+    assert (await harness.apply()).status == PublishRunStatus.SUCCEEDED
+    assert harness.gateways.model_apis[before.id].publication_id is None
+
+    # Still changing: nothing is removed, and it can be tried again.
+    writes = list(harness.apim.writes)
+    with pytest.raises(ConflictError, match="nothing was unpublished"):
+        await reviewed_unpublish(harness.service, ACTOR, harness.publication_id)
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    assert harness.apim.writes == writes and publication.has_applied_api()
+
+    monkeypatch.setattr(harness.gateways, "replace_model_api", replace)
+    run = await reviewed_unpublish(harness.service, ACTOR, harness.publication_id)
+    await harness.service.wait_for_idle()
+    assert (await harness.service.get_run(ACTOR, run.id)).status == PublishRunStatus.SUCCEEDED
+    after = harness.gateways.model_apis[before.id]
+    assert after.publication_id == harness.publication_id
+    assert after.created_at == before.created_at
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    assert not model_api_offered(after, publication)
+
+
+@pytest.mark.parametrize("record_linked", [False, True])
+async def test_a_grant_shows_revoked_after_an_unpublish_that_had_to_link_the_model(
+    harness: Harness, record_linked: bool
+) -> None:
+    """A grant finds its publication only when the record and the publication name each other.
+
+    The two are saved one after the other, so a stop in between leaves the record's side only.
+    """
+
+    grant = await harness.grant()
+    await harness.govern()
+    await harness.apply()
+    record = await _imported_not_linked(harness)
+    if record_linked:
+        harness.gateways.model_apis[record.id] = record.model_copy(
+            update={"publication_id": harness.publication_id}
+        )
+    # Without the link, nobody can tell whether the gateway still takes the grant.
+    assert (await harness.grants.get_entitlement(ACTOR, grant.id)).runtime is None
+
+    run = await reviewed_unpublish(harness.service, ACTOR, harness.publication_id)
+    await harness.service.wait_for_idle()
+    assert (await harness.service.get_run(ACTOR, run.id)).status == PublishRunStatus.SUCCEEDED
+    publication = await harness.service.get_publication(ACTOR, harness.publication_id)
+    after = harness.gateways.model_apis[record.id]
+    assert (publication.model_api_id, after.publication_id) == (record.id, publication.id)
+    assert after.created_at == record.created_at and publication.unpublished_at is not None
+    shown = await harness.grants.get_entitlement(ACTOR, grant.id)
+    assert shown.runtime is not None and shown.runtime.status == "revoked"
+
+
+async def test_an_unpublish_does_not_bring_back_a_removed_catalog_record(harness: Harness) -> None:
+    before = await _imported_not_linked(harness)
+    await harness.gateway_service.delete_model_api(ACTOR, before.id)
+    run = await reviewed_unpublish(harness.service, ACTOR, harness.publication_id)
+    await harness.service.wait_for_idle()
+    assert (await harness.service.get_run(ACTOR, run.id)).status == PublishRunStatus.SUCCEEDED
+    assert before.id not in harness.gateways.model_apis
 
 
 async def test_model_materialization_linking_and_reimport_preserve_metadata(

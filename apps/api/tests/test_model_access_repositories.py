@@ -299,6 +299,28 @@ async def test_cosmos_replaces_a_model_only_as_it_was_read() -> None:
     assert kept is not None and kept.created_at == later.created_at
 
 
+@pytest.mark.parametrize("store", ["cosmos", "memory"])
+async def test_a_model_is_created_only_while_there_is_none(store: str) -> None:
+    """Linking a published model can't write a new record over one an import just added."""
+
+    repository = gateway_repository(Cosmos()) if store == "cosmos" else InMemoryGatewayRepository()
+    model = ModelApi(
+        id="model",
+        tenant_id="tenant",
+        gateway_id="gateway",
+        api_name="chat",
+        display_name="Chat",
+        path="chat",
+        publication_id="publication",
+    )
+    await repository.create_model_api(model, _event("modelApi.publicationLinked"))
+    later = model.model_copy(update={"created_at": model.created_at + timedelta(days=1)})
+    with pytest.raises(ConflictError):
+        await repository.create_model_api(later, _event("modelApi.publicationLinked"))
+    kept = await repository.get_model_api("tenant", "model")
+    assert kept is not None and kept.created_at == model.created_at
+
+
 async def test_memory_audit_does_not_mutate_entitlements() -> None:
     repository = InMemoryEntitlementRepository()
     event = audit()

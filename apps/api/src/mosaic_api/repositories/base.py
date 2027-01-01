@@ -302,6 +302,10 @@ class GatewayRepository(Protocol):
         """Upsert, because re-importing an already-adopted API must refresh it, not duplicate it."""
         ...
 
+    async def create_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
+        """Record a new model API. Raises ``ConflictError`` if one with its ID is there."""
+        ...
+
     async def replace_model_api(self, model_api: ModelApi, audit_event: AuditEvent) -> ModelApi:
         """Save an edit. Raises a conflict when the record is gone or has changed since."""
         ...
