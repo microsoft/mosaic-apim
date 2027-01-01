@@ -288,7 +288,7 @@ async def test_a_run_reads_little_when_there_is_nothing_to_do(bench: Bench) -> N
         return dict(log)
 
     # On, and nothing published since. Its own model is older than the switch.
-    on = {"get_settings": 1, "list_unfinished": 1, "list_model_apis": 1}
+    on = {"get_settings": 2, "list_unfinished": 1, "list_model_apis": 1}
     assert await reads() == on
     await bench.publish(1)
     await bench.classify("small")
@@ -299,7 +299,7 @@ async def test_a_run_reads_little_when_there_is_nothing_to_do(bench: Bench) -> N
     await bench.switch(False)
     before = len(bench.audits())
     # Off, with a new model waiting. What was approved before is still finished.
-    assert await reads() == {"get_settings": 1, "list_unfinished": 1}
+    assert await reads() == {"get_settings": 2, "list_unfinished": 1}
     assert len(bench.audits()) == before
     found = await bench.store.get_settings(TENANT)
     assert found is not None

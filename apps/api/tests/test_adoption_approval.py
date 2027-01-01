@@ -670,6 +670,22 @@ async def test_a_grant_nobody_wants_any_more_is_not_needed(bench: Bench) -> None
     assert await grants(bench) == [] and await bench.store.list_unfinished(TENANT) == []
 
 
+async def test_turning_it_off_while_grants_are_made_holds_nothing_new(bench: Bench) -> None:
+    add = await automatic(bench)
+    sync = await without_a_grant(bench, add)
+    await bench.publish(2)
+    await bench.classify("small")
+
+    async def turned_off(*args: Any) -> Any:
+        await bench.switch(False, automatic_access_allowed=True)
+        return await sync(*args)
+
+    bench.grants.sync_cost_center_access = turned_off  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is True
+    assert len(await bench.events()) == 1
+
+
 async def test_a_cost_center_that_is_gone_needs_no_grant(bench: Bench) -> None:
     await bench.store.record(
         [_add(1, status="added", access="automatic", access_synced=False, cost_center_id="gone")],

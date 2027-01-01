@@ -122,8 +122,12 @@ class AdoptionWorker:
             return
         # A person approved these, so they're finished even after the switch is turned off.
         unfinished = await self._finish_access()
+        # That can take a while, and someone may have turned it off meanwhile.
+        settings = await self._adoption.current_settings(self._tenant)
         unchecked = (
-            await self._look_at_new(settings, settings.started_at) if settings.enabled else 0
+            await self._look_at_new(settings, settings.started_at)
+            if settings.enabled and settings.started_at is not None
+            else 0
         )
         if unfinished or unchecked:
             # The worker's state shows an administrator that a run failed.
