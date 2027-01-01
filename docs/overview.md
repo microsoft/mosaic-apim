@@ -65,6 +65,8 @@ applied runtime enforcement, and measured reporting are deliberately different c
   them, rather than naming a service URL
 - MCP server discovery, and import of selected model APIs and MCP servers from a synchronised
   gateway into MOSAIC's own desired state
+- A record of the ordinary APIs on a gateway, with an owner, a description, and the keys that already
+  reach each one. See [Ordinary APIs](apis.md)
 - Model publishing: expose an observed deployment through a gateway by creating its backend, policy
   fragment, API, operations, API policy, product, product link, and subscription — through a
   persisted deterministic plan, an explicit apply, per-step results, and a rollback that deletes
@@ -182,7 +184,7 @@ applied runtime enforcement, and measured reporting are deliberately different c
   Log Analytics, Application Insights, diagnostics, managed identities, and narrow RBAC
 - Idempotent Entra application/service-principal setup through `azd` hooks
 
-The Gateways workspace, the Identity workspace, the Models and MCPs workspaces, the Entitlements
+The Gateways workspace, the Identity workspace, the Models, MCPs and APIs workspaces, the Entitlements
 workspace, Cost centers and their budgets, Settings → Environments and Notifications, model publishing,
 the Dashboard, Analytics, Pricing, the end-user portal, and the deterministic policy preview use
 live API contracts. Usage figures in

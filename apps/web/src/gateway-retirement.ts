@@ -19,10 +19,16 @@ export const blocked = (item: SelfHostedRetirementPublication) => !item.canUnpub
 export const unfinished = (item: SelfHostedRetirementPublication) => item.state === 'running' || item.state === 'unpublishing'
 
 const LONG_RUN = 10 * 60_000
+const startedLately = (item: SelfHostedRetirementPublication, now: number) =>
+  Boolean(item.runStartedAt) && now - Date.parse(item.runStartedAt!) < LONG_RUN
 
 /** Whether a run has gone on for so long that it may have been cut off. MOSAIC can't tell. */
 export const maybeCutOff = (item: SelfHostedRetirementPublication, now = Date.now()) =>
-  unfinished(item) && !(item.runStartedAt && now - Date.parse(item.runStartedAt) < LONG_RUN)
+  unfinished(item) && !startedLately(item, now)
+
+/** Whether something that may end by itself still holds its lock. Only an operator ends a run that was cut off. */
+const mayLetGo = (item: SelfHostedRetirementPublication) =>
+  unfinished(item) || (Boolean(item.runStartedAt) && item.state !== 'interrupted')
 
 /** The step to take next. MOSAIC decides what may be unpublished; this only says where that leaves you. */
 export function currentStep(value: SelfHostedRetirement): RetireStep {
@@ -41,11 +47,11 @@ export const onlyWaiting = (value: SelfHostedRetirement) => {
 
 const LONGEST_TIMER = 2_147_483_647
 
-/** When to look again without being asked: often while something runs, as the wait ends, and while a proof run counts. */
+/** When to look again without being asked: often while a lock is held, as the wait ends, and while a proof run counts. */
 export function lookAgainIn(value: SelfHostedRetirement | undefined, now = Date.now()): number | false {
   if (!value) return false
-  const runs = value.publications.filter(unfinished)
-  if (runs.length) return runs.some((item) => !maybeCutOff(item, now)) ? 5000 : 60_000
+  const held = value.publications.filter(mayLetGo)
+  if (held.length) return held.some((item) => startedLately(item, now)) ? 5000 : 60_000
   // A proof run counts for an hour, so what it allows can stop being allowed while the page is open.
   const waited = value.gone && value.readyAt && Date.parse(value.readyAt) <= now
   if (!waited && stillPublished(value).some((item) => !blocked(item))) return 60_000

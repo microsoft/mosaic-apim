@@ -1,8 +1,9 @@
 # ADR 0054: Govern ordinary APIs as a third kind of resource
 
-**Status:** Accepted for adopting an API and recording what administrators say about it, which is what's built.
-[Three questions](#open-questions) about what comes next are open. Tested offline against a test double of API
-Management, not on a live gateway.
+**Status:** Accepted. Built so far: adopting an API, recording what administrators say about it, and the console page.
+The maintainer [answered three questions](#what-the-maintainer-decided) about what comes next on 29 December 2026;
+none of the three is built, except that the page shows existing keys. Tested offline against a test double of
+API Management, not on a live gateway.
 
 **Amends:** [ADR 0005](0005-adopting-model-apis-and-mcp-servers.md), which adopts model APIs and MCP servers.
 **Builds on:** [ADR 0004](0004-gateway-onboarding-and-policy-abstraction.md) for observed state and
@@ -71,42 +72,54 @@ depend on it. The contact has to be a web or mail link, because people will foll
   can cover one. Issue 207 rules out automatic approval for APIs. The server has to refuse it in the same change that
   lets a grant name an API, because an approval policy accepts every kind a grant can name.
 - **Usage.** Calls to a governed API aren't counted.
-- **The console.** There's no APIs page. These records are reached through MOSAIC's own API.
 - **Registering a new API** from an OpenAPI description, and presenting an API's operations as an MCP server.
 
-## Open questions
+## What the maintainer decided
 
-These change what the product does, so the maintainer decides them. **None is decided.** A recommendation is only that.
+These change what the product does, so the maintainer chose. An option that wasn't taken is a possible later step, not
+a plan.
 
-### What does "managed" mean for an adopted API?
+### What "managed" means for an adopted API: beside it
 
-| Option | What it means |
-| --- | --- |
-| Record only | MOSAIC never writes anything for an adopted API. Its owner keeps giving out access. |
-| Beside | After a reviewed plan, MOSAIC adds its own product, limits and keys next to the API, and never edits the API's policy. Access that existed before keeps working. Keys only, no Entra tokens. |
-| Inside | Beside, plus one MOSAIC line in the API's own policy, so that every caller is checked. MOSAIC would edit a policy it didn't write for the first time. |
+| Option | What it means | |
+| --- | --- | --- |
+| Record only | MOSAIC never writes anything for an adopted API. Its owner keeps giving out access. | Not taken |
+| Beside | After a reviewed plan, MOSAIC adds its own product, limits and keys next to the API, and never edits the API's own settings or policy. Access that existed before keeps working. Keys only, no Entra tokens. | **Chosen** |
+| Inside | Beside, plus one MOSAIC line in the API's own policy, so that every caller is checked. MOSAIC would edit a policy it didn't write for the first time. | Not taken |
 
-*Recommendation: beside.* Replacing the policy of an API MOSAIC doesn't own isn't an option in any of them.
+Replacing the policy of an API MOSAIC doesn't own wasn't an option in any of them.
 
-### What does a call without tokens cost?
+### What a call without tokens costs: an optional price per 1,000 calls
 
-| Option | What it means |
-| --- | --- |
-| No price | Calls, latency and errors only, as for MCP servers today. |
-| Per 1,000 calls | An optional rate on each API, off by default, that counts toward budgets. |
-| Per call and per GB | Also needs request and response sizes, which MOSAIC doesn't read today. |
+| Option | What it means | |
+| --- | --- | --- |
+| No price | Calls, latency and errors only, as for MCP servers today. | Not taken |
+| Per 1,000 calls | An optional rate on each API, off until someone sets it, that counts toward budgets. | **Chosen** |
+| Per call and per GB | Also needs request and response sizes, which MOSAIC doesn't read today. | Not taken |
 
-*Recommendation: an optional rate per 1,000 calls.*
+### Products and subscriptions that already reach an API: show and link
 
-### What happens to products and subscriptions that already reach an API?
+| Option | What it means | |
+| --- | --- | --- |
+| Show and link | List them. An administrator can link a key to a person or application for reporting. MOSAIC changes none. | **Chosen** |
+| Turn each into a grant | One step, but it creates grants nobody reviewed, and a product's key would look like access to one API while it opens several. | Not taken |
+| Leave them out | Their calls stay unattributed until callers move to new keys. | Not taken |
 
-| Option | What it means |
-| --- | --- |
-| Show and link | List them. An administrator can link a key to a person or application for reporting. MOSAIC changes none. |
-| Turn each into a grant | One step, but it creates grants nobody reviewed, and a product's key would look like access to one API while it opens several. |
-| Leave them out | Their calls stay unattributed until callers move to new keys. |
+What follows from these:
 
-*Recommendation: show and link.*
+- MOSAIC never edits or deletes a key, a product or a setting it didn't create.
+- A person approves every request for an API.
+- MOSAIC suggests linking a key only when its holder matches exactly one person, and an administrator confirms each link.
+- The amount of data an API moves has no price.
+
+### The page
+
+The maintainer picked the list-and-detail layout that Models and MCPs use, over one table with a full page for each API
+and over cards grouped by gateway. A familiar layout mattered more than room for the later sections. The detail column is
+narrow, so those sections stack: the main facts stay first and the rest is collapsed.
+
+The page works out which keys reach an API from the keys and products the last sync saved. It reads nothing from Azure and
+stores nothing. Whether a key is required also comes from the last sync, because the record keeps what adoption saw.
 
 ## Known limits
 

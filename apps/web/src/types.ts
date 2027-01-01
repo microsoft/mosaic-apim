@@ -1599,6 +1599,71 @@ export interface ObservedOperation {
   urlTemplate: string
 }
 
+/** What an API on a gateway is governed as. One of these at most. */
+export type GovernedAs = 'api' | 'modelApi' | 'mcpServer'
+
+/** An ordinary API an administrator put on record. It keeps what the gateway said at that moment. */
+export interface GovernedApi {
+  id: string
+  tenantId: string
+  gatewayId: string
+  apiName: string
+  displayName: string
+  path: string
+  serviceUrl?: string | null
+  protocols: string[]
+  apiType?: string | null
+  apiRevision?: string | null
+  apiVersion?: string | null
+  subscriptionRequired: boolean
+  operationCount: number
+  productNames: string[]
+  visibility: CatalogVisibility
+  summary?: string | null
+  owningTeam?: string | null
+  contactUrl?: string | null
+  adoptedAt: string
+  adoptedBy?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface GovernedApiCandidate {
+  apiName: string
+  displayName: string
+  path: string
+  serviceUrl?: string | null
+  apiType?: string | null
+  subscriptionRequired: boolean
+  operationCount: number
+  productNames: string[]
+  aiKind: AiBackendKind
+  governedAs?: GovernedAs | null
+  inLatestSync?: boolean | null
+}
+
+export interface GovernedApiCandidateList {
+  gatewayId: string
+  snapshotId?: string | null
+  lastSyncedAt?: string | null
+  candidates: GovernedApiCandidate[]
+}
+
+export interface GovernedApiDetail {
+  api: GovernedApi
+  /** False once the API is gone from the gateway. Null when the latest sync couldn't say. */
+  inLatestSync: boolean | null
+  lastSyncedAt?: string | null
+  operations: ObservedOperation[]
+}
+
+export interface GovernedApiUpdate {
+  visibility?: CatalogVisibility
+  summary?: string | null
+  owningTeam?: string | null
+  contactUrl?: string | null
+}
+
 export interface ObservedMcpServer {
   id: string
   name: string

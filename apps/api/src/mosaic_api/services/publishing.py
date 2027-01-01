@@ -1329,11 +1329,13 @@ class PublishingService:
         return saved
 
     async def _link_before_unpublish(self, actor: Actor, publication: Publication) -> None:
-        """Link the API's catalog record, if there is one that no publication has.
+        """Link the API's catalog record and this publication, if either doesn't name the other.
 
         An unlinked record counts as an import, which the gateway serves whatever MOSAIC does. So
-        people would still be offered the model after its API is gone. An Apply can leave one, and
-        so can importing the API again after its record was removed.
+        people would still be offered the model after its API is gone. And a grant finds its
+        publication only when both name each other, so without that it couldn't show as revoked.
+        An Apply can leave either side out, and so can importing the API again after its record
+        was removed.
         """
 
         if not self._owns(publication, PublishedResourceKind.API, publication.api_name):
@@ -1342,21 +1344,31 @@ class PublishingService:
             actor.tenant_id,
             model_api_id(actor.tenant_id, publication.gateway_id, publication.api_name),
         )
-        if record is None or record.publication_id is not None:
+        if record is None or record.publication_id not in {None, publication.id}:
             return
-        try:
-            await self._repository.replace_model_api(
-                record.model_copy(
-                    update={"publication_id": publication.id, "updated_at": utc_now()}
-                ),
-                self._audit(actor, "modelApi.publicationLinked", record.id, "modelApi"),
+        if record.publication_id is None:
+            try:
+                await self._repository.replace_model_api(
+                    record.model_copy(
+                        update={"publication_id": publication.id, "updated_at": utc_now()}
+                    ),
+                    self._audit(actor, "modelApi.publicationLinked", record.id, "modelApi"),
+                )
+            except ConflictError as exc:
+                raise ConflictError(
+                    "Someone changed this model's catalog entry just now, so nothing was "
+                    "unpublished. Try again.",
+                    details={"id": publication.id, "reason": "modelApiChanged"},
+                ) from exc
+        # Checked even if the record was linked already: a stop between the two saves leaves that.
+        await self._link_publication(actor, publication, record.id)
+
+    async def _link_publication(self, actor: Actor, publication: Publication, record: str) -> None:
+        current = await self.get_publication(actor, publication.id)
+        if current.model_api_id != record:
+            await self._repository.record_publication_state(
+                current.model_copy(update={"model_api_id": record, "updated_at": utc_now()})
             )
-        except ConflictError as exc:
-            raise ConflictError(
-                "Someone changed this model's catalog entry just now, so nothing was unpublished. "
-                "Try again.",
-                details={"id": publication.id, "reason": "modelApiChanged"},
-            ) from exc
 
     async def _save_linked_model_api(self, actor: Actor, publication: Publication) -> ModelApi:
         record_id = model_api_id(actor.tenant_id, publication.gateway_id, publication.api_name)
