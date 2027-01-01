@@ -606,14 +606,27 @@ class EntitlementService:
             else None
         )
         group = center.verified_group_object_id if center is not None else None
-        made: set[tuple[str, str | None, str]] = set()
-        for grant in grants:
-            if group is None or not grant.enabled or grant.revocation is not None:
-                continue
-            principal = await self._directory.get_principal(actor.tenant_id, grant.subject.id)
-            if principal is not None and principal.object_id.casefold() == group.casefold():
-                made.add(exact_resource_key(grant.resource))
-        return made
+        if center is None or group is None:
+            return set()
+        # Access can be taken away during the sync. Its grant is on then, but it isn't wanted.
+        on = [
+            grant
+            for grant in grants
+            if grant.enabled
+            and grant.revocation is None
+            and center.access_mode_for(grant.resource) == CostCenterResourceAccessMode.AUTOMATIC
+        ]
+        # They nearly always share one group, so each is looked up once.
+        principals = {
+            item: await self._directory.get_principal(actor.tenant_id, item)
+            for item in {grant.subject.id for grant in on}
+        }
+        return {
+            exact_resource_key(grant.resource)
+            for grant in on
+            if (principal := principals[grant.subject.id]) is not None
+            and principal.object_id.casefold() == group.casefold()
+        }
 
     async def sync_cost_center_access(self, actor: Actor, cost_center_id: str) -> list[Entitlement]:
         """Reconcile only our stable automatic group grants as desired state; never call APIM.

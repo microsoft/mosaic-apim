@@ -36,6 +36,7 @@ from mosaic_api.cost_centers import (
     general_cost_center,
     may_charge,
     normalize_code,
+    resource_access_version,
 )
 from mosaic_api.domain import (
     DirectoryObject,
@@ -575,6 +576,90 @@ def test_cost_center_detail_does_not_misrepresent_defaults_as_directory_members(
         client.put(f"/api/v1/cost-centers/{center['id']}/members/missing-principal").status_code
         == 404
     )
+
+
+async def governed_models(client: TestClient, count: int) -> list[dict[str, str]]:
+    gateways = client.app.state.gateway_repository
+    for number in range(count):
+        model = await gateways.save_model_api(
+            ModelApi(
+                id=f"model-{number}",
+                tenant_id=TENANT,
+                gateway_id="gateway",
+                api_name=f"chat-{number}",
+                display_name=f"Chat {number}",
+                path=f"chat-{number}",
+                imported_from_snapshot_id="snapshot",
+            ),
+            audit(),
+        )
+        await seed_known_policy_target(
+            gateways, client.app.state.model_endpoint_repository, model
+        )
+    return [{"kind": "modelApi", "id": f"model-{number}"} for number in range(count)]
+
+
+async def test_limits_are_saved_only_over_the_version_they_started_from(client: TestClient) -> None:
+    center = create(client)
+    url = f"/api/v1/cost-centers/{center['id']}"
+    first, second = [
+        {"resource": item, "person": {"callsPerMinute": 5}}
+        for item in await governed_models(client, 2)
+    ]
+    opened = ok(client.get(url))["limitsVersion"]
+    assert opened == center["limitsVersion"]
+    newer = ok(client.put(f"{url}/limits", json={"limits": [first], "expectedVersion": opened}))
+    assert newer["limitsVersion"] != opened
+    stale = client.put(f"{url}/limits", json={"limits": [second], "expectedVersion": opened})
+    assert stale.status_code == 409 and stale.json()["details"]["reason"] == "limitsChanged"
+    assert ok(client.get(url))["limits"] == newer["limits"]
+    # A rename doesn't make a limits page stale, and neither does another order.
+    renamed = ok(client.patch(url, json={"name": "Renamed"}))
+    assert renamed["limitsVersion"] == newer["limitsVersion"]
+    both = ok(client.put(f"{url}/limits", json={"limits": [first, second]}))
+    swapped = ok(client.put(f"{url}/limits", json={"limits": [second, first]}))
+    assert both["limitsVersion"] == swapped["limitsVersion"] != newer["limitsVersion"]
+    # Without a version the list is replaced, as scripts have done until now.
+    assert ok(client.put(f"{url}/limits", json={"limits": []}))["limits"] == []
+    assert ok(client.get("/api/v1/cost-centers"))[0]["limitsVersion"]
+
+
+async def test_any_save_makes_the_groups_grants_again(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save whose sync failed has saved the list. Saving the form again has to repair it."""
+
+    center, synced = ready(client), list[str]()
+
+    async def sync(_actor: Any, center_id: str) -> list[Entitlement]:
+        synced.append(center_id)
+        return []
+
+    monkeypatch.setattr(client.app.state.entitlement_service, "sync_cost_center_access", sync)
+    ok(client.patch(f"/api/v1/cost-centers/{center['id']}", json={"name": "Renamed"}))
+    assert synced == [center["id"]]
+
+
+def test_the_version_of_access_names_what_it_holds_in_any_order() -> None:
+    def center(*access: tuple[str, str]) -> CostCenter:
+        return CostCenter.model_validate(
+            {
+                "id": "center",
+                "tenant_id": TENANT,
+                "name": "Research",
+                "code": "RES",
+                "resource_access": [
+                    {"resource": {"kind": "modelApi", "id": model}, "mode": mode}
+                    for model, mode in access
+                ],
+            }
+        )
+
+    one, two = ("model-1", "automatic"), ("model-2", "requestOnly")
+    version = resource_access_version(center(one, two))
+    assert resource_access_version(center(two, one)) == version
+    others = [center(), center(one), center(one, ("model-2", "automatic"))]
+    assert len({version, *map(resource_access_version, others)}) == 4
 
 
 async def test_limits_keep_resource_validation_and_exact_pool_scope(client: TestClient) -> None:

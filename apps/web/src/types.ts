@@ -176,6 +176,7 @@ export type CostCenterUpdate = Partial<Omit<CostCenterCreate, 'pocSelections'>> 
   discoverable?: boolean
   publicPurpose?: string | null
   acknowledgeMembershipChanges?: true
+  expectedResourceAccessVersion?: string
 }
 
 export interface CostCenterGroupCapabilities {
@@ -258,6 +259,9 @@ export interface CostCenter {
   owners: string[]
   pocs?: CostCenterPoc[]
   pocRevision?: string | null
+  /** What each list holds. A save sends back the one it started from, so it can't undo a newer change. */
+  limitsVersion?: string | null
+  resourceAccessVersion?: string | null
   entraBinding?: EntraGroupBinding | null
   /** Derived by the server from the stable General identity, never from its editable name. */
   setupState: CostCenterSetupState

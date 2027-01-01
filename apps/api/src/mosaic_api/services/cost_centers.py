@@ -31,6 +31,8 @@ from mosaic_api.cost_centers import (
     default_settings,
     exact_resource_key,
     general_cost_center,
+    limits_version,
+    resource_access_version,
     tenant_default_id,
     with_recheck,
 )
@@ -252,6 +254,8 @@ class CostCenterService:
                         **cost_center.model_dump(by_alias=False),
                         "etag": cost_center.etag,
                         "poc_revision": cost_center.etag,
+                        "limits_version": limits_version(cost_center),
+                        "resource_access_version": resource_access_version(cost_center),
                         "is_tenant_default": cost_center.id == book.tenant_default_id,
                         "member_details": [],
                         "grant_count": counts.get(cost_center.id, 0),
@@ -469,7 +473,10 @@ class CostCenterService:
         changes = request.model_dump(
             by_alias=False,
             exclude_unset=True,
-            exclude={"group_setup", "acknowledge_membership_changes"},
+            exclude={
+                *("group_setup", "acknowledge_membership_changes"),
+                "expected_resource_access_version",
+            },
         )
         if changes.get("discoverable") is None:
             changes.pop("discoverable", None)
@@ -481,6 +488,16 @@ class CostCenterService:
             if not changes["name"]:
                 raise ValidationError("A cost center name cannot be blank")
         before = await self._stored(actor, cost_center_id)
+        if (
+            "resource_access" in changes
+            and request.expected_resource_access_version is not None
+            and request.expected_resource_access_version != resource_access_version(before)
+        ):
+            raise ConflictError(
+                "Someone changed this cost center's access since you read it, so nothing was "
+                "saved. Read it again, then make your change.",
+                details={"reason": "resourceAccessChanged"},
+            )
         if changes.get("discoverable") is True:
             if not request.acknowledge_membership_changes:
                 raise ValidationError(
@@ -529,8 +546,8 @@ class CostCenterService:
         try:
             if request.group_setup is not None:
                 await self._directory_groups.setup_group(actor, cost_center_id, request.group_setup)
-            if "resource_access" in changes:
-                await self._entitlements.sync_cost_center_access(actor, cost_center_id)
+            # Whatever was changed. If an earlier sync failed, saving again is how it's repaired.
+            await self._entitlements.sync_cost_center_access(actor, cost_center_id)
         except DomainError as exc:
             exc.details.update({"savedCostCenterId": cost_center_id})
             raise
@@ -628,6 +645,14 @@ class CostCenterService:
         # Read once. The save replaces this version only, so a limit that someone else adds while
         # these are checked, such as an approved model's, isn't lost.
         before = await self._stored(actor, cost_center_id)
+        if request.expected_version is not None and request.expected_version != limits_version(
+            before
+        ):
+            raise ConflictError(
+                "Someone changed these limits since you read them, so nothing was saved. Read them "
+                "again, then make your change.",
+                details={"reason": "limitsChanged"},
+            )
         previous = {exact_resource_key(limit.resource): limit for limit in before.limits}
         for index, limit in enumerate(request.limits):
             await require_limit_target(self._gateways, actor.tenant_id, limit.resource)
