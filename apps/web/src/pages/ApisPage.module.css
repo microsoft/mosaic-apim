@@ -1,0 +1,141 @@
+.page,
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.row {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  justify-items: start;
+}
+
+.name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.secondary {
+  color: var(--mosaic-text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--mosaic-text-muted);
+}
+
+.link {
+  color: var(--mosaic-primary);
+}
+
+.summary {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.detailHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 16px 28px;
+  margin: 0;
+}
+
+.facts div {
+  min-width: 0;
+}
+
+.facts dt {
+  color: var(--mosaic-text-muted);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--mosaic-border-soft);
+}
+
+.section h4 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.tableScroll {
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.disclosure {
+  border-top: 1px solid var(--mosaic-border-soft);
+  padding-top: 14px;
+}
+
+.disclosure summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.disclosure[open] summary {
+  margin-bottom: 14px;
+}
+
+.operations {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.operations li {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: baseline;
+}
+
+.operations li span:last-child {
+  grid-column: 2;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.method {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--mosaic-primary);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}

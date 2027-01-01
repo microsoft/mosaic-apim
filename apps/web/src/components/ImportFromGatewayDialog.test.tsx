@@ -137,7 +137,7 @@ function renderDialog() {
 // only when the key is pressed inside it. The dialog itself contains everything, so it doesn't count.
 function focused() {
   const element = document.activeElement as HTMLElement
-  const dialog = screen.getByRole('region', { name: 'Import APIs from a gateway' })
+  const dialog = screen.getByRole('region', { name: 'Import model APIs from a gateway' })
   expect(element).not.toBe(document.body)
   expect(element).not.toBe(dialog)
   expect(dialog).toContainElement(element)
@@ -147,7 +147,7 @@ function focused() {
 async function expectClosed() {
   // The page stays aria-hidden for a moment after a modal closes.
   await screen.findByRole('button', { name: 'Import from a gateway' })
-  expect(screen.queryByRole('region', { name: 'Import APIs from a gateway' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'Import model APIs from a gateway' })).not.toBeInTheDocument()
 }
 
 describe('ImportFromGatewayDialog', () => {
@@ -237,7 +237,7 @@ describe('ImportFromGatewayDialog', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Import from a gateway' }))
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Import APIs from a gateway' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Import model APIs from a gateway' })).toHaveFocus())
     expect(screen.queryByText(failure)).not.toBeInTheDocument()
   })
 

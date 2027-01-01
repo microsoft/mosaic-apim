@@ -418,6 +418,7 @@ APIS: list[dict[str, Any]] = [
         "https://status.contoso.com",
         subscription_required=False,
     ),
+    _api("shipping-rates", "Shipping rates", "shipping", "https://shipping.contoso.com/api"),
 ]
 
 OPERATIONS: dict[str, list[dict[str, Any]]] = {
@@ -456,6 +457,10 @@ OPERATIONS: dict[str, list[dict[str, Any]]] = {
         _operation("list-org-units", "List organizational units", "GET", "/org-units"),
     ],
     "status-page": [_operation("status", "Current service status", "GET", "/")],
+    "shipping-rates": [
+        _operation("quote", "Quote a shipment", "POST", "/quotes"),
+        _operation("list-carriers", "List carriers", "GET", "/carriers"),
+    ],
 }
 
 API_POLICIES: dict[str, str] = {
@@ -614,6 +619,10 @@ SUBSCRIPTIONS: list[dict[str, Any]] = [
         "2026-05-06T11:40:00Z",
     ),
     _subscription("hr-portal", "HR portal", "apis/hr-directory", None, "2026-01-27T08:05:00Z"),
+    # Opens every API. It has no holder, because MOSAIC would read a holder's grants into it.
+    _subscription(
+        "nightly-monitoring", "Nightly monitoring", "apis", None, "2025-11-12T10:30:00Z"
+    ),
 ]
 
 _PEOPLE = [
