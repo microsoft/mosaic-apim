@@ -32,7 +32,12 @@ from mosaic_api.integrations.billing_anthropic_connection import (
     AnthropicBillingConnector,
 )
 from mosaic_api.repositories import GatewayRepository, ModelEndpointRepository, PricingRepository
-from mosaic_api.services.anthropic_rules import bounded_save, endpoint_with_rule, rule_lease
+from mosaic_api.services.anthropic_rules import (
+    SCOPE_FIRST,
+    bounded_save,
+    endpoint_with_rule,
+    rule_lease,
+)
 from mosaic_api.services.billing_leases import (
     DEFAULT_BILLING_LEASE_SECONDS,
     LeaseRenewer,
@@ -247,12 +252,18 @@ class AnthropicBillingService:
         return self._connector
 
     async def _refuse_shared_rule(self, connection: AnthropicBillingConnection) -> None:
-        problem = await self._shared_rule(connection.tenant_id, connection.sign_in)
+        problem = await self._shared_rule(
+            connection.tenant_id,
+            connection.sign_in,
+            f"{SCOPE_FIRST} give this connection another rule, one that only MOSAIC's API uses.",
+        )
         if problem is not None:
             # Not a conflict, which the schedule would take for a fetch that's still running.
             raise ValidationError(problem, details={"reason": "ruleInUse"})
 
-    async def _shared_rule(self, tenant_id: str, sign_in: AnthropicBillingSignIn) -> str | None:
+    async def _shared_rule(
+        self, tenant_id: str, sign_in: AnthropicBillingSignIn, instead: str
+    ) -> str | None:
         name = await endpoint_with_rule(self._endpoints, tenant_id, sign_in.rule_id)
         if name is None:
             return None
@@ -260,8 +271,7 @@ class AnthropicBillingService:
         endpoint = f"the endpoint {name}" if name.strip() else "an endpoint without a name"
         return (
             f"The gateways of {endpoint} sign in with this rule. A rule that can read "
-            "billing figures can manage the whole Anthropic organization, so create one that only "
-            "MOSAIC's API uses."
+            f"billing figures can manage the whole Anthropic organization, so {instead}"
         )
 
     @asynccontextmanager
@@ -271,7 +281,9 @@ class AnthropicBillingService:
         """Around a save, so no endpoint takes the rule in between."""
 
         async with rule_lease(self._gateways, tenant_id) as saving:
-            problem = await self._shared_rule(tenant_id, sign_in)
+            problem = await self._shared_rule(
+                tenant_id, sign_in, "create one that only MOSAIC's API uses."
+            )
             if problem is not None:
                 raise ConflictError(
                     problem, details={"field": "signIn.ruleId", "reason": "ruleInUse"}

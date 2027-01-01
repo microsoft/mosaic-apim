@@ -26,12 +26,15 @@ Saving = Callable[[], AbstractAsyncContextManager[None]]
 # The names of a tenant's billing connections that sign in with a rule.
 BillingRuleUsers = Callable[[str, str], Awaitable[list[str]]]
 # What to do about it before an endpoint is saved, and the part that's the same ever after: a saved
-# endpoint keeps its rule. The scope has to go too. MOSAIC can't read a rule, so it can't tell that
-# billing's old one still manages the organization.
+# endpoint keeps its rule.
 NEEDS_A_RULE = "Create a rule for this endpoint."
+# The scope goes first. MOSAIC can't read a rule. So once billing has left one that still manages
+# the organization, nothing here stops a gateway from being published with it.
+SCOPE_FIRST = "first take the org:admin scope off this rule in the Claude Console, and only then"
 FREE_THE_RULE = (
-    "give every billing connection that uses this rule another one or delete it, take the "
-    "org:admin scope off this rule in the Claude Console"
+    f"{SCOPE_FIRST} give every billing connection that uses it another rule or delete the "
+    "connection. Billing loses nothing by that order, because it already can't use a rule that an "
+    "endpoint has. After both steps,"
 )
 
 

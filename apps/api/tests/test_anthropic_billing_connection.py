@@ -820,8 +820,9 @@ async def test_a_connection_refuses_a_rule_that_gateways_use(world: World) -> No
     connection = await world.connect(schedule={"enabled": True})
     await world.keys.service.register(ACTOR, _create(_federation(ruleId="fdrl_01Gateways")))
     shared = {**SIGN_IN.model_dump(by_alias=True), "ruleId": "fdrl_01GATEWAYS"}
-    with pytest.raises(ConflictError, match="Claude without a key sign in with this rule"):
+    with pytest.raises(ConflictError, match="Claude without a key sign in with this rule") as new:
         await world.connect("Second", signIn=shared)
+    assert new.value.summary.endswith(", so create one that only MOSAIC's API uses.")
     with pytest.raises(ConflictError, match="Claude without a key sign in with this rule"):
         await world.billing.update(
             ACTOR,
@@ -834,6 +835,11 @@ async def test_a_connection_refuses_a_rule_that_gateways_use(world: World) -> No
     saved.sign_in = SIGN_IN.model_copy(update={"rule_id": "fdrl_01Gateways"})
     result = await world.billing.check(ACTOR, connection.id)
     assert (result.status, "sign in with this rule" in result.message) == ("failed", True)
+    # Once it has left the rule, nothing in MOSAIC tells that the gateways' rule is billing's too.
+    assert result.message.endswith(
+        ", so first take the org:admin scope off this rule in the Claude Console, and only then "
+        "give this connection another rule, one that only MOSAIC's API uses."
+    )
     assert len((await world.scheduler.run_once()).failed_run_ids) == 1
     assert "sign in with this rule" in str(
         (await world.billing.get(ACTOR, connection.id)).schedule.last_error
