@@ -281,26 +281,32 @@ class AdoptionReviewService:
         center = await self._centers.get_cost_center(actor.tenant_id, center_id)
         apis = await records.model_apis()
         possible: list[Adoption] = []
+        taken_away: list[Adoption] = []
         for add in adoptions:
             api = apis.get(add.resource.id)
             if center is None:
                 await self._note_access(actor, add, None, "The cost center is gone.")
             elif api is None or api.created_at != add.model_created_at:
                 await self._note_access(actor, add, None, "The model was removed.")
-            elif (
-                center.access_mode_for(add.resource) != CostCenterResourceAccessMode.AUTOMATIC
-            ):
-                await self._note_access(
-                    actor, add, None, "The cost center no longer gives it to every member."
-                )
+            elif not _automatic(center, add):
+                # A grant may be on from before. The sync turns it off, and only then is this over.
+                taken_away.append(add)
             elif (
                 await self._entitlements.automatic_access_blocked(center, add.resource, records)
                 is None
             ):
                 possible.append(add)
-        if not possible:
+        if not possible and not taken_away:
             return False
         made = await self._entitlements.make_automatic_access(actor, center_id)
+        if taken_away:
+            center = await self._centers.get_cost_center(actor.tenant_id, center_id)
+        for add in taken_away:
+            # Unless someone gave it back meanwhile. Then the next run makes the grant.
+            if center is None or not _automatic(center, add):
+                await self._note_access(
+                    actor, add, None, "The cost center no longer gives it to every member."
+                )
         for add in possible:
             if exact_resource_key(add.resource) in made:
                 await self._note_access(actor, add, True)
@@ -426,6 +432,10 @@ class AdoptionReviewService:
         except ConflictError as exc:
             raise ConflictError(CHANGED, details={"reason": "adoptionChanged"}) from exc
         return adoption
+
+
+def _automatic(center: CostCenter, adoption: Adoption) -> bool:
+    return center.access_mode_for(adoption.resource) == CostCenterResourceAccessMode.AUTOMATIC
 
 
 def _details(adoption: Adoption) -> Mapping[str, Any]:

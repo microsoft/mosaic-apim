@@ -694,12 +694,66 @@ async def test_a_grant_nobody_will_need_ends_without_one(bench: Bench, why: str)
         bench.drop_center(CENTER)
     called = count_syncs(bench)
     await bench.worker.run()
+    # Access that was taken away is synced once more, in case its grant is still on.
+    assert called == ([CENTER] if why == "notAutomatic" else [])
     now = await bench.review.get(ACTOR, add.id)
     assert (now.status, now.access_synced, now.history[-1].action) == (
         "added", None, "accessNotNeeded",
     )
-    assert now.history[-1].note and called == [] and await grants(bench) == []
+    assert now.history[-1].note and await grants(bench) == []
     assert await bench.store.list_unfinished(TENANT) == []
+
+
+async def request_only(bench: Bench, add: Adoption) -> None:
+    await bench.change_center(
+        resource_access=[CostCenterResourceAccess(resource=add.resource, mode="requestOnly")]
+    )
+
+
+async def test_a_grant_left_on_after_its_access_was_taken_away_is_turned_off(bench: Bench) -> None:
+    """The approval made it, and then failed. An edit took it away, and its sync failed too."""
+
+    add = await automatic(bench)
+    sync = bench.grants.sync_cost_center_access
+
+    async def made_then_lost(*args: Any) -> Any:
+        await sync(*args)
+        raise UpstreamError("The answer was lost")
+
+    bench.grants.sync_cost_center_access = made_then_lost  # type: ignore[method-assign]
+    assert (await approve(bench, add)).access_synced is False
+    await request_only(bench, add)
+    tried = await failing_syncs(bench)
+    with pytest.raises(RuntimeError, match="1 cost centers"):
+        await bench.worker.run()
+    # Not ended while the grant may still be on.
+    assert tried == [CENTER] and (await bench.review.get(ACTOR, add.id)).access_synced is False
+    [grant] = await grants(bench)
+    assert grant.enabled
+    bench.grants.sync_cost_center_access = sync  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is None
+    [grant] = await grants(bench)
+    assert not grant.enabled
+
+
+async def test_access_that_is_given_back_meanwhile_is_still_to_come(bench: Bench) -> None:
+    add = await automatic(bench)
+    sync = await without_a_grant(bench, add)
+    wanted = (await center(bench)).resource_access
+    await request_only(bench, add)
+
+    async def given_back(*args: Any) -> Any:
+        found = await sync(*args)
+        await bench.change_center(resource_access=wanted)
+        return found
+
+    bench.grants.sync_cost_center_access = given_back  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is False
+    bench.grants.sync_cost_center_access = sync  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is True
 
 
 def count_syncs(bench: Bench) -> list[str]:
