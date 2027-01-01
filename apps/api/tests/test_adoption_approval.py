@@ -571,6 +571,53 @@ async def test_a_grant_that_fails_does_not_stop_new_models(bench: Bench) -> None
     assert len(await bench.events()) == 2
 
 
+async def without_a_grant(bench: Bench, add: Adoption) -> Any:
+    """Approve it while the directory is away. Gives back the sync, as it was."""
+
+    sync = bench.grants.sync_cost_center_access
+
+    async def away(*_: Any) -> Any:
+        raise UpstreamError("The directory is away")
+
+    bench.grants.sync_cost_center_access = away  # type: ignore[method-assign]
+    assert (await approve(bench, add)).access_synced is False
+    bench.grants.sync_cost_center_access = sync  # type: ignore[method-assign]
+    return sync
+
+
+async def test_a_grant_is_done_only_when_it_is_there(bench: Bench) -> None:
+    """The sync leaves out a model that can't be used at the moment, and doesn't say so."""
+
+    add = await automatic(bench)
+    await without_a_grant(bench, add)
+    model = await bench.gateways.get_model_api(TENANT, add.resource.id)
+    assert model is not None and model.publication_id is not None
+    publication = await bench.gateways.get_publication(TENANT, model.publication_id)
+    assert publication is not None
+    await bench.gateways.record_publication_state(
+        publication.model_copy(update={"governed_access": None})
+    )
+    before = len(bench.audits())
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is False
+    assert await grants(bench) == [] and len(bench.audits()) == before
+    # It can be used again, and the next run makes the grant.
+    await bench.gateways.record_publication_state(publication)
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is True
+    [grant] = await grants(bench)
+    assert grant.enabled
+
+
+async def test_a_grant_nobody_wants_any_more_is_not_needed(bench: Bench) -> None:
+    add = await automatic(bench)
+    await without_a_grant(bench, add)
+    await bench.change_center(resource_access=[])
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is None
+    assert await grants(bench) == [] and await bench.store.list_unfinished(TENANT) == []
+
+
 async def test_a_cost_center_that_is_gone_needs_no_grant(bench: Bench) -> None:
     await bench.store.record(
         [_add(1, status="added", access="automatic", access_synced=False, cost_center_id="gone")],

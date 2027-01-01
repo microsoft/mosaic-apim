@@ -12,7 +12,11 @@ from typing import Any
 import structlog
 
 from mosaic_api.budgets import budget_id
-from mosaic_api.cost_centers import CostCenter
+from mosaic_api.cost_centers import (
+    CostCenter,
+    CostCenterResourceAccessMode,
+    exact_resource_key,
+)
 from mosaic_api.domain import utc_now
 from mosaic_api.errors import ConflictError, NotFoundError
 from mosaic_api.model_adoption import (
@@ -262,17 +266,31 @@ class AdoptionReviewService:
 
     async def finish_access(self, actor: Actor, adoption: Adoption) -> Adoption:
         """Make the group's grant for an approved add with Automatic access, and note that it's
-        done. The cost center decides what's granted, so this can be run again at any time."""
+        done. The cost center decides what's granted, so this can be run again at any time.
 
+        The sync leaves out a model that can't be used at the moment, without an error. Then the
+        grant is still to come, and the next run tries again.
+        """
+
+        made = False
         center = await self._centers.get_cost_center(actor.tenant_id, adoption.cost_center_id)
-        if center is not None:
-            await self._entitlements.sync_cost_center_access(actor, center.id)
+        wanted = center is not None and (
+            center.access_mode_for(adoption.resource) == CostCenterResourceAccessMode.AUTOMATIC
+        )
+        if center is not None and wanted:
+            key = exact_resource_key(adoption.resource)
+            made = any(
+                grant.enabled
+                and grant.revocation is None
+                and exact_resource_key(grant.resource) == key
+                for grant in await self._entitlements.sync_cost_center_access(actor, center.id)
+            )
         latest = await self.get(actor, adoption.id)
-        if latest.access_synced is not False:
+        if latest.access_synced is not False or (wanted and not made):
             return latest
-        # A cost center that's gone needs no grant.
+        # Nothing to make if the cost center is gone, or no longer gives it to every member.
         finished = latest.model_copy(
-            update={"access_synced": True if center else None, "updated_at": self._clock()}
+            update={"access_synced": True if wanted else None, "updated_at": self._clock()}
         )
         try:
             return await self._save(actor, finished, "accessFinished")
