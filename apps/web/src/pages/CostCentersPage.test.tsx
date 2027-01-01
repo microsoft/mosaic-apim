@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -497,7 +497,7 @@ describe('Cost centers pages', () => {
     await user.type(screen.getByLabelText('Tokens per minute'), '1000')
     await user.click(screen.getByRole('button', { name: 'Add limit' }))
     await user.click(screen.getByRole('button', { name: 'Save limits' }))
-    await waitFor(() => expect(api.updateCostCenterLimits).toHaveBeenCalledWith('cc-general', expect.arrayContaining([expect.objectContaining({ resource: { kind: 'modelApi', id: 'model-1' } })])))
+    await waitFor(() => expect(api.updateCostCenterLimits).toHaveBeenCalledWith('cc-general', expect.arrayContaining([expect.objectContaining({ resource: { kind: 'modelApi', id: 'model-1' } })]), undefined))
   })
 
   it('says which grants wait for a recheck, and checks them again', async () => {
@@ -554,7 +554,6 @@ describe('Cost centers pages', () => {
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
     await waitFor(() => expect(api.updateCostCenter).toHaveBeenCalledWith('cc-general', {
       name: 'General', code: 'general', description: 'Support billing', owners: ['finance@example.com'], keysAllowed: false,
-      resourceAccess: [],
     }))
     expect(await screen.findByRole('list', { name: 'Cost centers' })).toBeVisible()
     expect(screen.getByLabelText('Cost center query')).toHaveTextContent('scope=kept')
@@ -613,6 +612,40 @@ describe('Cost centers pages', () => {
     expect(api.updateCostCenterLimits).not.toHaveBeenCalled()
   })
 
+  it('saves limits over the version the draft started from, and says so when someone changed them', async () => {
+    const user = userEvent.setup()
+    api.getCostCenter.mockResolvedValue({ ...general, limitsVersion: 'opened' })
+    const { queryClient } = renderRoute('/cost-centers/cc-general?tab=limits')
+    await user.selectOptions(await screen.findByLabelText('Resource'), 'modelApi:model-1')
+    await user.type(screen.getByLabelText('Tokens per minute'), '1000')
+    await user.click(screen.getByRole('button', { name: 'Add limit' }))
+
+    // An approval lands, and the page reads it behind the draft.
+    const approved = { resource: { kind: 'mcpServer', id: 'mcp-1' }, person: null, pool: { monthlyTokens: null, monthlyCalls: 50 } }
+    api.getCostCenter.mockResolvedValue({ ...general, limits: [approved], limitsVersion: 'approved' })
+    await act(() => queryClient.refetchQueries({ queryKey: ['cost-centers', 'cc-general'] }))
+    expect(screen.getByText('Chat (model API) · 1,000 tokens per minute')).toBeVisible()
+
+    api.updateCostCenterLimits.mockRejectedValue(new ApiError('Read them again.', 409, { message: '', details: { reason: 'limitsChanged' } }))
+    await user.click(screen.getByRole('button', { name: 'Save limits' }))
+    expect(await screen.findByText(/Someone changed these limits since you opened them/)).toBeVisible()
+    expect(api.updateCostCenterLimits.mock.calls[0][2]).toBe('opened')
+    // Trying again without looking is refused too.
+    await user.click(screen.getByRole('button', { name: 'Save limits' }))
+    await waitFor(() => expect(api.updateCostCenterLimits).toHaveBeenCalledTimes(2))
+    expect(api.updateCostCenterLimits.mock.calls[1][2]).toBe('opened')
+
+    // Leaving and coming back shows the latest, and saves over that.
+    await user.click(screen.getByRole('button', { name: 'Overview' }))
+    await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
+    await user.click(await screen.findByRole('button', { name: 'Limits' }))
+    expect(await screen.findByText(/Ticket tools \(MCP server\) ·/)).toBeVisible()
+    expect(screen.queryByText('Chat (model API) · 1,000 tokens per minute')).not.toBeInTheDocument()
+    api.updateCostCenterLimits.mockResolvedValue({ ...general, limits: [approved], limitsVersion: 'saved' })
+    await user.click(screen.getByRole('button', { name: 'Save limits' }))
+    await waitFor(() => expect(api.updateCostCenterLimits.mock.calls[2]).toEqual(['cc-general', [approved], 'approved']))
+  })
+
   it('adds a pool-only limit and refuses an empty limit', async () => {
     const user = userEvent.setup()
     renderRoute('/cost-centers/cc-general?tab=limits')
@@ -635,7 +668,7 @@ describe('Cost centers pages', () => {
         person: null,
         pool: { monthlyTokens: 40_000_000, monthlyCalls: null },
       },
-    ]))
+    ], undefined))
   })
 
   it('limits a pool model, naming its pool so a model ID another pool shares stays apart', async () => {
@@ -683,6 +716,6 @@ describe('Cost centers pages', () => {
         },
         pool: { monthlyTokens: 5_000_000, monthlyCalls: null },
       },
-    ]))
+    ], undefined))
   })
 })

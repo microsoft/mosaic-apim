@@ -189,6 +189,7 @@ export function CostCenterEditor({ costCenter, onCancel, onSaved }: {
   const api = useMosaicApi()
   const queryClient = useQueryClient()
   const initial = useRef(newCostCenterDraft(costCenter))
+  const accessVersion = useRef(costCenter?.resourceAccessVersion)
   const [draft, setDraft] = useState(initial.current)
   const [pocs, setPocs] = useState<PocDraft[]>([])
   const [discoverable, setDiscoverable] = useState(costCenter?.discoverable ?? false)
@@ -206,6 +207,9 @@ export function CostCenterEditor({ costCenter, onCancel, onSaved }: {
     mutationFn: () => {
       const payload: CostCenterUpdate = costCenterDraftPayload(draft)
       if (exempt || bound) delete payload.groupSetup
+      // Only what was changed here. A rename from a page opened a while ago would otherwise put old access back.
+      if (costCenter && JSON.stringify(draft.resourceAccess) === JSON.stringify(initial.current.resourceAccess)) delete payload.resourceAccess
+      else if (costCenter && accessVersion.current) payload.expectedResourceAccessVersion = accessVersion.current
       if (costCenter && publicationChanged) Object.assign(payload, {
         discoverable, publicPurpose: publicPurpose.trim() || null,
         ...(publicationAcknowledged ? { acknowledgeMembershipChanges: true } : {}),
@@ -235,7 +239,9 @@ export function CostCenterEditor({ costCenter, onCancel, onSaved }: {
     },
   })
   const reason = save.error instanceof ApiError ? save.error.body?.details?.reason : undefined
-  const message = reason === 'codeInUse' ? 'That code is already used by another cost center. Choose a unique code.' : save.error?.message
+  const message = reason === 'codeInUse' ? 'That code is already used by another cost center. Choose a unique code.'
+    : reason === 'resourceAccessChanged' ? 'Someone changed this cost center\u2019s access since you opened it, so nothing was saved. Close this and open it again, then make your change.'
+      : save.error?.message
   const transportUnknown = (!costCenter || draft.setupMode === 'create') && save.isError && !savedCenterId
     && (!(save.error instanceof ApiError) || save.error.status >= 500)
   return <WorkspaceEditorFrame title={costCenter ? `Edit ${costCenter.name}` : 'New cost center'}

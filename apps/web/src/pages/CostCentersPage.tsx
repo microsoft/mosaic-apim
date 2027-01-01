@@ -339,6 +339,13 @@ function parsePositiveInteger(value: string) {
   return { value: parsed, valid: Number.isSafeInteger(parsed) && parsed > 0 }
 }
 
+const LIMITS_CHANGED = new Error('Someone changed these limits since you opened them, so nothing was saved. '
+  + 'Leave this section and come back to see the latest, then make your change again.')
+
+function limitsChanged(error: unknown) {
+  return error instanceof ApiError && error.body?.details?.reason === 'limitsChanged'
+}
+
 export function CostCenterDetailPage() {
   const { costCenterId = '' } = useParams()
   return <CostCenterWorkspace costCenterId={costCenterId} />
@@ -375,7 +382,12 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
   }, [])
   const [limitDraft, setLimitDraft] = useState<LimitDraft>(emptyLimitDraft)
   const [limitValidation, setLimitValidation] = useState<string | null>(null)
-  const [limits, setLimits] = useState<CostCenterLimit[]>([])
+  // The list as edited, with the version it started from. The page reads newer data behind a draft, and
+  // a save that named the newest version would undo what changed without anyone noticing.
+  const [limitEdit, setLimitEdit] = useState<{ items: CostCenterLimit[]; version?: string | null }>({ items: [] })
+  const limits = limitEdit.items
+  const setLimits = (change: (current: CostCenterLimit[]) => CostCenterLimit[]) =>
+    setLimitEdit((current) => ({ ...current, items: change(current.items) }))
   const limitsLoadedId = useRef<string | null>(null)
   const limitsBaseline = useRef<CostCenterLimit[]>([])
   const previousLimitSection = useRef(section)
@@ -411,7 +423,8 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
     if (!data) return
     const keepDraft = limitsLoadedId.current === data.id && previousLimitSection.current === section && section === 'limits'
     const previousBaseline = limitsBaseline.current
-    setLimits((current) => keepDraft && JSON.stringify(current) !== JSON.stringify(previousBaseline) ? current : data.limits)
+    setLimitEdit((current) => keepDraft && JSON.stringify(current.items) !== JSON.stringify(previousBaseline)
+      ? current : { items: data.limits, version: data.limitsVersion })
     if (!keepDraft) {
       setLimitDraft(emptyLimitDraft)
       setLimitValidation(null)
@@ -422,12 +435,16 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
   }, [data, section])
 
   const saveLimits = useMutation({
-    mutationFn: () => api.updateCostCenterLimits(costCenterId, limits),
+    mutationFn: () => api.updateCostCenterLimits(costCenterId, limits, limitEdit.version),
     onSuccess: async (saved) => {
-      setLimits(saved.limits)
+      setLimitEdit({ items: saved.limits, version: saved.limitsVersion })
       limitsBaseline.current = saved.limits
       setLimitDraft(emptyLimitDraft)
       await queryClient.invalidateQueries({ queryKey: ['cost-centers', costCenterId] })
+    },
+    onError: (error) => {
+      // Coming back to the section then shows the latest.
+      if (limitsChanged(error)) void queryClient.invalidateQueries({ queryKey: ['cost-centers', costCenterId] })
     },
   })
   const deleteCostCenter = useMutation({
@@ -683,7 +700,7 @@ function CostCenterWorkspace({ costCenterId, embedded = false, fallbackFocusRef 
             Per-person limits apply to each grant under this cost center that sets none of its own. A pooled quota is shared by every grant under the cost center on that model, per gateway. MCP servers use calls only.
           </Text>
           {saveLimits.isError && (
-            <PolicyCapabilityError title="Unable to save limits" error={saveLimits.error}
+            <PolicyCapabilityError title="Unable to save limits" error={limitsChanged(saveLimits.error) ? LIMITS_CHANGED : saveLimits.error}
               announcementKey={saveLimits.submittedAt} />
           )}
           <div className={styles.limitList}>

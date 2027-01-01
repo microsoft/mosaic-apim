@@ -93,6 +93,36 @@ describe('shared cost-center setup', () => {
     })))
   })
 
+  it('sends access only when it was changed here, over what the form opened with', async () => {
+    const user = userEvent.setup()
+    const center = { ...readyCostCenter, resourceAccessVersion: 'opened' }
+    mount(<CostCenterEditor costCenter={center} onCancel={vi.fn()} onSaved={vi.fn()} />)
+    await user.type(await screen.findByLabelText('Name'), ' two')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(api.updateCostCenter).toHaveBeenCalledOnce())
+    const renamed = api.updateCostCenter.mock.calls[0][1]
+    expect(renamed.name).toBe(`${readyCostCenter.name} two`)
+    expect(renamed).not.toHaveProperty('resourceAccess')
+    expect(renamed).not.toHaveProperty('expectedResourceAccessVersion')
+  })
+
+  it('says that access was changed by someone else and keeps the form open', async () => {
+    const user = userEvent.setup()
+    const saved = vi.fn()
+    api.listModelApis.mockResolvedValue([publishedModelApi])
+    api.listPublications.mockResolvedValue([published])
+    api.updateCostCenter.mockRejectedValue(new ApiError('Read it again.', 409, { message: '', details: { reason: 'resourceAccessChanged' } }))
+    mount(<CostCenterEditor costCenter={{ ...readyCostCenter, resourceAccessVersion: 'opened' }} onCancel={vi.fn()} onSaved={saved} />)
+    await user.click(within(await screen.findByRole('list', { name: 'Exact resource offerings' })).getByRole('button'))
+    await user.selectOptions(screen.getByRole('combobox', { name: /Access mode for/ }), 'requestOnly')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(await screen.findByText(/Someone changed this cost center’s access since you opened it/)).toBeVisible()
+    const payload = api.updateCostCenter.mock.calls[0][1]
+    expect(payload.expectedResourceAccessVersion).toBe('opened')
+    expect(payload.resourceAccess).toBeDefined()
+    expect(saved).not.toHaveBeenCalled()
+  })
+
   it('does not expose publication controls while creating a center', async () => {
     mount(<CostCenterEditor onCancel={vi.fn()} onSaved={vi.fn()} />)
     expect(screen.queryByRole('switch', { name: 'Discoverable in My cost centers' })).not.toBeInTheDocument()
