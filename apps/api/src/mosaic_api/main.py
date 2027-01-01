@@ -165,6 +165,7 @@ from mosaic_api.services import (
     PublishingService,
     UsageService,
 )
+from mosaic_api.services.adoption_review import AdoptionReviewService
 from mosaic_api.services.analytics import AnalyticsService
 from mosaic_api.services.anthropic_rules import billing_connections_with_rule
 from mosaic_api.services.appearance import AppearanceService
@@ -324,7 +325,9 @@ def create_app(
                 events=notification_events,
                 audit_events=repository.audit_events,
             )
-            adoption_repository = InMemoryModelAdoptionRepository()
+            adoption_repository = InMemoryModelAdoptionRepository(
+                notification_events=notification_events
+            )
             onboarding_repository = InMemoryModelOnboardingRepository(
                 notification_events=notification_events
             )
@@ -1030,6 +1033,14 @@ def create_app(
             pricing=pricing_service,
             entitlements=entitlement_service,
             always_running=app_settings.scheduled_workers_always_on,
+        )
+        # Nothing starts ``AdoptionWorker`` yet, because nobody can approve what it holds.
+        app.state.adoption_review_service = AdoptionReviewService(
+            adoption_repository,
+            adoption=app.state.model_adoption_service,
+            centers=cost_center_repository,
+            budgets=budget_repository,
+            entitlements=entitlement_service,
         )
         app.state.model_onboarding_repository = onboarding_repository
         app.state.model_onboarding_service = model_onboarding_service

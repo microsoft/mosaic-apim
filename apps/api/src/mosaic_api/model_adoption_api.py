@@ -1,21 +1,25 @@
 """Cost centers' rules for new models, for administrators. See ADR 0058.
 
-Rules can be saved and previewed. Nothing runs them yet.
+Rules can be saved and previewed. Nothing runs them yet, so no add waits for anyone.
 """
 
-from typing import cast
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Query, Request, Response
 
 from mosaic_api.api import Admin, _actor
 from mosaic_api.model_adoption import (
+    Adoption,
+    AdoptionDismissal,
     AdoptionPolicyPreviewRequest,
     AdoptionPolicySave,
     AdoptionPolicyView,
     AdoptionPreview,
     AdoptionSettings,
     AdoptionSettingsUpdate,
+    AdoptionStatus,
 )
+from mosaic_api.services.adoption_review import AdoptionReviewService
 from mosaic_api.services.model_adoption import ModelAdoptionService
 
 model_adoption_router = APIRouter(prefix="/api/v1/model-adoption", tags=["admin"])
@@ -23,6 +27,10 @@ model_adoption_router = APIRouter(prefix="/api/v1/model-adoption", tags=["admin"
 
 def _service(request: Request) -> ModelAdoptionService:
     return cast(ModelAdoptionService, request.app.state.model_adoption_service)
+
+
+def _review(request: Request) -> AdoptionReviewService:
+    return cast(AdoptionReviewService, request.app.state.adoption_review_service)
 
 
 @model_adoption_router.get("/settings")
@@ -78,3 +86,42 @@ async def preview_adoption_policy(
     """What these rules would do with each published model now. Reads only."""
 
     return await _service(request).preview(_actor(auth), cost_center_id, payload)
+
+
+@model_adoption_router.get("/adoptions")
+async def list_adoptions(
+    request: Request,
+    auth: Admin,
+    status: Annotated[list[AdoptionStatus] | None, Query()] = None,
+    cost_center_id: Annotated[str | None, Query(alias="costCenterId", max_length=128)] = None,
+    skip: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+) -> list[Adoption]:
+    """New models that rules matched, the newest first and 500 at most.
+
+    Without a ``status``, those that are held or blocked. ``skip`` goes past the newest ones.
+    """
+
+    return await _review(request).list_adoptions(
+        _actor(auth), statuses=status or (), cost_center_id=cost_center_id, skip=skip
+    )
+
+
+@model_adoption_router.get("/adoptions/{adoption_id}")
+async def get_adoption(request: Request, auth: Admin, adoption_id: str) -> Adoption:
+    return await _review(request).get(_actor(auth), adoption_id)
+
+
+@model_adoption_router.post("/adoptions/{adoption_id}/check")
+async def check_adoption(request: Request, auth: Admin, adoption_id: str) -> Adoption:
+    """Decide again with today's facts and bounds. No cost center changes."""
+
+    return await _review(request).check(_actor(auth), adoption_id)
+
+
+@model_adoption_router.post("/adoptions/{adoption_id}/dismiss")
+async def dismiss_adoption(
+    request: Request, auth: Admin, adoption_id: str, payload: AdoptionDismissal
+) -> Adoption:
+    """Decide against a held or blocked add. No cost center changes."""
+
+    return await _review(request).dismiss(_actor(auth), adoption_id, payload)

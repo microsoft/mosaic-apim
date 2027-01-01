@@ -1,5 +1,6 @@
 """Lock, credential-audit, and approval guarantees are identical in memory and Cosmos."""
 
+import re
 from collections.abc import AsyncIterator
 from copy import deepcopy
 from datetime import timedelta
@@ -124,17 +125,40 @@ class Container:
     async def query_items(
         self, *, query: str, parameters: list[dict[str, Any]], partition_key: str
     ) -> AsyncIterator[dict[str, Any]]:
-        """Only the query that lists one type of record. Any other is refused, not guessed at."""
+        """Only queries that list one type of record, with the filters below. Any other is
+        refused, not guessed at."""
 
-        if query != "SELECT * FROM c WHERE c.tenantId = @tenantId AND c.entityType = @entityType":
+        listing = "SELECT * FROM c WHERE c.tenantId = @tenantId AND c.entityType = @entityType"
+        if not query.startswith(listing):
             raise NotImplementedError(query)
+        rest = query.removeprefix(listing)
         values = {item["name"]: item["value"] for item in parameters}
-        for (partition, _), document in list(self.items.items()):
-            if (
-                partition == partition_key == values["@tenantId"]
-                and document["entityType"] == values["@entityType"]
-            ):
-                yield deepcopy(document)
+        found = [
+            document
+            for (partition, _), document in self.items.items()
+            if partition == partition_key == values["@tenantId"]
+            and document["entityType"] == values["@entityType"]
+        ]
+        if (clause := " AND ARRAY_CONTAINS(@statuses, c.status)") in rest:
+            rest = rest.replace(clause, "")
+            found = [item for item in found if item["status"] in values["@statuses"]]
+        if (clause := " AND ARRAY_CONTAINS(@ids, c.id)") in rest:
+            rest = rest.replace(clause, "")
+            found = [item for item in found if item["id"] in values["@ids"]]
+        for name in ("costCenterId", "eventId"):
+            if (clause := f" AND c.{name} = @{name}") in rest:
+                rest = rest.replace(clause, "")
+                found = [item for item in found if item[name] == values[f"@{name}"]]
+        if newest := re.fullmatch(
+            r" ORDER BY c\.createdAt DESC OFFSET (\d+) LIMIT (\d+)", rest
+        ):
+            rest = ""
+            found.sort(key=lambda item: item["createdAt"], reverse=True)
+            found = found[int(newest[1]) :][: int(newest[2])]
+        if rest:
+            raise NotImplementedError(query)
+        for document in found:
+            yield deepcopy(document)
 
     async def replace_item(
         self, *, item: str, body: dict[str, Any], **kwargs: Any

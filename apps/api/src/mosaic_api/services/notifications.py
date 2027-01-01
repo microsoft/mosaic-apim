@@ -20,6 +20,7 @@ from mosaic_api.errors import (
     DomainError,
     NotFoundError,
 )
+from mosaic_api.model_adoption import ADOPTION_INTEGRATION
 from mosaic_api.notifications import (
     CapabilityCheck,
     NotificationCategory,
@@ -131,6 +132,11 @@ _TITLES = {
 def notification_title(event: NotificationEvent) -> str:
     if event.event_type in _TITLES:
         return _TITLES[event.event_type]
+    if (
+        event.subject.integration == ADOPTION_INTEGRATION
+        and event.event_type == NotificationEventType.REQUEST_PENDING_REVIEW
+    ):
+        return "MOSAIC: A new model needs your review"
     if event.subject.review_kind == "costCenterMembership":
         return "MOSAIC: Cost center membership request needs your review"
     if event.subject.review_kind == "resourceAccess":

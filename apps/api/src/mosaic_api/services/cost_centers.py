@@ -69,6 +69,9 @@ from mosaic_api.services.policy_capabilities import person_limit_policies, poole
 logger = structlog.get_logger()
 
 
+LIMIT_TARGET_GONE = "MOSAIC doesn't govern the model or MCP server a limit names"
+
+
 async def load_book(repository: CostCenterRepository | None, tenant_id: str) -> CostCenterBook:
     """Every cost center and the settings, with General present even before it's first saved."""
 
@@ -143,7 +146,7 @@ async def require_limit_target(
         found = await gateways.get_mcp_server(tenant_id, resource.id)
     if found is None:
         raise ValidationError(
-            "MOSAIC doesn't govern the model or MCP server a limit names",
+            LIMIT_TARGET_GONE,
             details={"resourceKind": str(resource.kind), "resourceId": resource.id},
         )
 

@@ -1,16 +1,28 @@
 """Adoption settings and policies, in the desired-state partition their audit entries commit in."""
 
+from collections.abc import Collection, Sequence
 from typing import Protocol
 
 from mosaic_api.domain import AuditEvent
-from mosaic_api.model_adoption import AdoptionPolicy, AdoptionSettings
+from mosaic_api.model_adoption import (
+    Adoption,
+    AdoptionPolicy,
+    AdoptionSettings,
+    AdoptionStatus,
+    AvailabilityEvent,
+)
+from mosaic_api.notifications import NotificationEvent
 from mosaic_api.repositories.base import LeaseFence
 
 CHANGED = "Someone changed this since you opened it. Reload and try again."
+MAX_LISTED_ADOPTIONS = 500
 
 
 class ModelAdoptionRepository(Protocol):
-    """Every write carries its lease's fence, and raises ``LeaseLostError`` once that's gone."""
+    """Every write of settings and rules carries its lease's fence, and raises ``LeaseLostError``
+    once that's gone. Events and adoptions need none: they're proposals, and only ``record`` writes
+    them.
+    """
 
     async def ready(self) -> bool: ...
 
@@ -34,3 +46,35 @@ class ModelAdoptionRepository(Protocol):
     async def delete_policy(
         self, policy: AdoptionPolicy, audit: AuditEvent, fence: LeaseFence
     ) -> None: ...
+
+    async def list_events(
+        self, tenant_id: str, ids: Collection[str]
+    ) -> list[AvailabilityEvent]:
+        """Those of these that exist. Old ones are kept, so nobody reads them all."""
+        ...
+
+    async def get_adoption(self, tenant_id: str, adoption_id: str) -> Adoption | None: ...
+
+    async def list_adoptions(
+        self,
+        tenant_id: str,
+        *,
+        statuses: Collection[AdoptionStatus],
+        cost_center_id: str | None = None,
+        skip: int = 0,
+    ) -> list[Adoption]:
+        """The newest first after ``skip``, and at most ``MAX_LISTED_ADOPTIONS``."""
+        ...
+
+    async def adoptions_of(self, tenant_id: str, event_id: str) -> list[Adoption]:
+        """Every one that was made for one new model."""
+        ...
+
+    async def record(
+        self,
+        records: Sequence[AvailabilityEvent | Adoption],
+        audit: AuditEvent,
+        notifications: Sequence[NotificationEvent] = (),
+    ) -> None:
+        """Create each record, or replace the version that was read. All of it is saved or none."""
+        ...

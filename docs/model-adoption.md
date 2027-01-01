@@ -16,6 +16,7 @@ what a cost center wants done with a new model of a class, such as "add new smal
 - [Decide what rules may do](#decide-what-rules-may-do)
 - [Write a cost center's rules](#write-a-cost-centers-rules)
 - [Preview them](#preview-them)
+- [What will count as new](#what-will-count-as-new)
 - [API for classes](#api-for-classes)
 - [API for rules](#api-for-rules)
 
@@ -114,6 +115,19 @@ every model is `blocked` until you fix it. Adding one by hand would be refused t
 | `blocked` | It couldn't be added, even by approving it, until the reason is fixed |
 | `nothing` | No rule covers it, or the cost center already has it |
 
+## What will count as new
+
+Noticing new models can't be turned on yet. Once it can, this is how it will work:
+
+- A model is new if it was published after you last turned it on. If you turn it off and on again, the models published
+  in between don't count.
+- A new model waits 30 days for a class. If it has none by then, no rule ever looks at it. Giving it another class
+  counts as giving it one that day. You can still add it to a
+  cost center by hand.
+- Each new model is looked at once, with the rules that are on at that moment. One you write later doesn't reach back.
+- If a model is published within about a second of turning it on, it can be taken for old, or for new. Add it by hand,
+  or dismiss it.
+
 ## API for classes
 
 Both routes need the administrator role.
@@ -172,6 +186,12 @@ Routes are under `/api/v1/model-adoption` and need the administrator role.
 | `GET /policies` | Every cost center's rules |
 | `GET`, `PUT`, `DELETE /policies/{costCenterId}` | One cost center's rules |
 | `POST /policies/{costCenterId}/preview` | What the rules you send would do now. Saves nothing |
+| `GET /adoptions` | New models that rules matched, the newest first and 500 at most. Without `status`, those that are `held` or `blocked`. `costCenterId` narrows it to one cost center. For the next 500, send `skip=500` |
+| `GET /adoptions/{id}` | One of them |
+| `POST /adoptions/{id}/check` | Decide again with today's prices, bounds and class, and save the result |
+| `POST /adoptions/{id}/dismiss` | Decide against it, with an optional `note` |
+
+Nothing makes adoptions yet, so the list is empty. Checking or dismissing one never changes a cost center.
 
 - **For settings**, send the `revision` you read as `expectedRevision`. It starts at `0`.
 - **For rules**, send the `version` you read as `expectedVersion`, and leave it out if the cost center has no rules yet.
@@ -217,6 +237,10 @@ Each save answers with what it saved and the version to send next.
 | `422` | `confirmationRequired` | Send `enableConfirmed` to save rules that are on |
 | `422` | `ruleAccess` | A rule in General has an `access`, or one elsewhere has none |
 | `422` | `unknownClass`, `unknownCostCenter` | It names something that no longer exists |
+| `409` | `notHeld` | The adoption was already decided. `status` says how |
+| `409` | `off` | Noticing new models is off, so an adoption can't be checked. It can be dismissed |
+| `409` | `notPublished` | MOSAIC doesn't publish the model at the moment. The adoption stays as it was |
+| `409` | `adoptionChanged` | Someone else checked or dismissed it first. Read it again |
 
 If someone else is saving classes, bounds or rules, or removing rules, yours waits a moment. If it can't get its turn,
 or loses it before the change is written, you get a `409` that says to try again, and nothing changes. A `409` that says

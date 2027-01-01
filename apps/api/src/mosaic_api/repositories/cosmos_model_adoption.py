@@ -1,15 +1,21 @@
-"""Adoption settings and policies in ``desired-state``, each write with its audit entry."""
+"""Adoption records in ``desired-state``, each write with its audit entry."""
+
+from collections.abc import Collection, Sequence
 
 from mosaic_api.domain import AuditEvent
 from mosaic_api.model_adoption import (
+    Adoption,
     AdoptionPolicy,
     AdoptionSettings,
+    AdoptionStatus,
+    AvailabilityEvent,
     adoption_policy_id,
     adoption_settings_id,
 )
+from mosaic_api.notifications import NotificationEvent
 from mosaic_api.repositories.base import LeaseFence
-from mosaic_api.repositories.cosmos import CosmosRepositoryBase
-from mosaic_api.repositories.model_adoption import CHANGED
+from mosaic_api.repositories.cosmos import BatchOperation, CosmosRepositoryBase
+from mosaic_api.repositories.model_adoption import CHANGED, MAX_LISTED_ADOPTIONS
 
 
 class CosmosModelAdoptionRepository(CosmosRepositoryBase):
@@ -38,3 +44,57 @@ class CosmosModelAdoptionRepository(CosmosRepositoryBase):
             CHANGED,
             fence=fence,
         )
+
+    async def list_events(
+        self, tenant_id: str, ids: Collection[str]
+    ) -> list[AvailabilityEvent]:
+        return await self._query(
+            AvailabilityEvent,
+            tenant_id,
+            "modelAvailabilityEvent",
+            " AND ARRAY_CONTAINS(@ids, c.id)",
+            [{"name": "@ids", "value": sorted(ids)}],
+        )
+
+    async def get_adoption(self, tenant_id: str, adoption_id: str) -> Adoption | None:
+        return await self._read(Adoption, tenant_id, adoption_id, "modelAdoption")
+
+    async def list_adoptions(
+        self,
+        tenant_id: str,
+        *,
+        statuses: Collection[AdoptionStatus],
+        cost_center_id: str | None = None,
+        skip: int = 0,
+    ) -> list[Adoption]:
+        extra = " AND ARRAY_CONTAINS(@statuses, c.status)"
+        parameters = [{"name": "@statuses", "value": sorted(statuses)}]
+        if cost_center_id is not None:
+            extra += " AND c.costCenterId = @costCenterId"
+            parameters.append({"name": "@costCenterId", "value": cost_center_id})
+        extra += f" ORDER BY c.createdAt DESC OFFSET {skip:d} LIMIT {MAX_LISTED_ADOPTIONS}"
+        return await self._query(Adoption, tenant_id, "modelAdoption", extra, parameters)
+
+    async def adoptions_of(self, tenant_id: str, event_id: str) -> list[Adoption]:
+        return await self._query(
+            Adoption,
+            tenant_id,
+            "modelAdoption",
+            " AND c.eventId = @eventId",
+            [{"name": "@eventId", "value": event_id}],
+        )
+
+    async def record(
+        self,
+        records: Sequence[AvailabilityEvent | Adoption],
+        audit: AuditEvent,
+        notifications: Sequence[NotificationEvent] = (),
+    ) -> None:
+        operations: list[BatchOperation] = [
+            self._replace_operation(item) if item.etag else ("create", (self._document(item),))
+            for item in records
+        ]
+        operations.extend(
+            ("create", (self._document(item),)) for item in (audit, *notifications)
+        )
+        await self._execute_batch(operations, audit, CHANGED)

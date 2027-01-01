@@ -6,6 +6,7 @@ the same answer for the same facts. See ADR 0058.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from mosaic_api.cost_centers import (
     MAX_LIMITS,
@@ -18,18 +19,23 @@ from mosaic_api.cost_centers import (
 )
 from mosaic_api.domain import EntitlementResource, ModelProvider
 from mosaic_api.model_adoption import (
+    MAX_ADOPTION_HISTORY,
     AdoptedAccess,
+    Adoption,
     AdoptionBounds,
     AdoptionCheck,
     AdoptionDecision,
+    AdoptionHistoryEntry,
     AdoptionMode,
     AdoptionOutcome,
     AdoptionRule,
     AdoptionSettings,
+    AdoptionStatus,
     Ceilings,
     CenterBounds,
     ClassBound,
     ExplicitLimits,
+    adoption_digest,
 )
 
 # The most of each period that can fall in one calendar month, so a shorter or longer period can't
@@ -131,6 +137,15 @@ def rule_limits(
     return (copied.person, copied.pool) if copied is not None else (None, None)
 
 
+def has_settings(center: CostCenter, resource: EntitlementResource) -> bool:
+    """Whether the cost center already has a limit or an access mode for it."""
+
+    key = exact_resource_key(resource)
+    return center.limit_for(resource) is not None or any(
+        exact_resource_key(item.resource) == key for item in center.resource_access
+    )
+
+
 def propose(rules: Sequence[AdoptionRule], center: CostCenter, model: ModelFacts) -> Proposal | str:
     """The first rule that matches and what it would add, or why there's nothing to do."""
 
@@ -140,10 +155,7 @@ def propose(rules: Sequence[AdoptionRule], center: CostCenter, model: ModelFacts
         return "Azure Government models aren't adopted by rule."
     if model.class_key is None:
         return "It has no class, so no rule matches it."
-    key = exact_resource_key(model.resource)
-    if center.limit_for(model.resource) is not None or any(
-        exact_resource_key(item.resource) == key for item in center.resource_access
-    ):
+    if has_settings(center, model.resource):
         return f"{center.name} already has settings for it, and a rule never changes those."
     for rule in rules:
         if model.class_key in rule.classes and (
@@ -331,7 +343,7 @@ def decide(
         checks.append(_block("noRoom", f"{center.name} already has as many models as it can."))
     if proposal.rule.mode == "hold":
         checks.append(_hold("ruleHolds", f"The rule {proposal.rule.name} asks first."))
-    elif ClassBound(class_key=class_key, most="hold") in bounds.classes:
+    elif any(item.class_key == class_key and item.most == "hold" for item in bounds.classes):
         checks.append(_hold("classHeld", f"The bounds hold every {class_key} model for approval."))
     if not settings.automation_enabled:
         checks.append(_hold("automationOff", "Adding without asking is off."))
@@ -360,3 +372,41 @@ def decide(
         ),
         checks=checks,
     )
+
+
+# -- a held or blocked add -----------------------------------------------------------------------
+
+
+def with_history(
+    adoption: Adoption, at: datetime, actor: str, action: str, note: str | None = None
+) -> Adoption:
+    entry = AdoptionHistoryEntry(at=at, actor=actor, action=action, note=note)
+    return adoption.model_copy(
+        update={
+            "history": [*adoption.history, entry][-MAX_ADOPTION_HISTORY:],
+            "updated_at": at,
+        }
+    )
+
+
+def with_decision(
+    adoption: Adoption, model: ModelFacts, decision: AdoptionDecision, bounds_revision: int
+) -> Adoption:
+    """The add as this decision leaves it. Nothing is added without asking yet, so it's held."""
+
+    updated = adoption.model_copy(
+        update={
+            # Empty if someone took its class away.
+            "class_key": model.class_key or "",
+            "input_price": model.input_price,
+            "output_price": model.output_price,
+            "bounds_revision": bounds_revision,
+            "checks": decision.checks,
+            "status": (
+                AdoptionStatus.BLOCKED
+                if decision.outcome == AdoptionOutcome.BLOCKED
+                else AdoptionStatus.HELD
+            ),
+        }
+    )
+    return updated.model_copy(update={"digest": adoption_digest(updated)})
