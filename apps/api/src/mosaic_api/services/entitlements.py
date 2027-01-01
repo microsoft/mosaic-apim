@@ -568,6 +568,53 @@ class EntitlementService:
                 raise
             return found
 
+    async def automatic_access_blocked(
+        self, center: CostCenter, resource: EntitlementResource, records: GovernedRecords
+    ) -> str | None:
+        """Why the group can't be given this at the moment, or None if it can. Reads only records.
+
+        The sync leaves out what this says no to. So someone who waits for a grant can ask first.
+        """
+
+        if (
+            center.is_general
+            or center.verified_group_object_id is None
+            or center.entra_binding is None
+            or center.entra_binding.directory_tenant_id.casefold() != center.tenant_id.casefold()
+        ):
+            return f"{center.name} has no verified Entra group."
+        try:
+            settings = await self._resource_access_settings(
+                center.tenant_id, resource, records=records
+            )
+            self._validate_access_methods(
+                center, CostCenterResourceAccessMode.AUTOMATIC, settings
+            )
+        except ValidationError as error:
+            return str(error)
+        return None
+
+    async def make_automatic_access(
+        self, actor: Actor, cost_center_id: str
+    ) -> set[tuple[str, str | None, str]]:
+        """Run the sync, and name what this cost center's verified group certainly has now."""
+
+        grants = await self.sync_cost_center_access(actor, cost_center_id)
+        center = (
+            await self._cost_centers.get_cost_center(actor.tenant_id, cost_center_id)
+            if self._cost_centers is not None
+            else None
+        )
+        group = center.verified_group_object_id if center is not None else None
+        made: set[tuple[str, str | None, str]] = set()
+        for grant in grants:
+            if group is None or not grant.enabled or grant.revocation is not None:
+                continue
+            principal = await self._directory.get_principal(actor.tenant_id, grant.subject.id)
+            if principal is not None and principal.object_id.casefold() == group.casefold():
+                made.add(exact_resource_key(grant.resource))
+        return made
+
     async def sync_cost_center_access(self, actor: Actor, cost_center_id: str) -> list[Entitlement]:
         """Reconcile only our stable automatic group grants as desired state; never call APIM.
 
@@ -590,18 +637,13 @@ class EntitlementService:
             and center.entra_binding is not None
             and center.entra_binding.directory_tenant_id.casefold() == actor.tenant_id.casefold()
         ):
-            automatic = []
-            for definition in center.resource_access:
-                if definition.mode != CostCenterResourceAccessMode.AUTOMATIC:
-                    continue
-                try:
-                    settings = await self._resource_access_settings(
-                        actor.tenant_id, definition.resource, records=records
-                    )
-                    self._validate_access_methods(center, definition.mode, settings)
-                except ValidationError:
-                    continue
-                automatic.append(definition)
+            automatic = [
+                definition
+                for definition in center.resource_access
+                if definition.mode == CostCenterResourceAccessMode.AUTOMATIC
+                and await self.automatic_access_blocked(center, definition.resource, records)
+                is None
+            ]
             if automatic:
                 for definition in automatic:
                     retained = False
@@ -677,15 +719,10 @@ class EntitlementService:
                     == CostCenterResourceAccessMode.AUTOMATIC
                 )
                 if wanted and latest is not None:
-                    try:
-                        settings = await self._resource_access_settings(
-                            actor.tenant_id, target.resource, records=records
-                        )
-                        self._validate_access_methods(
-                            latest, CostCenterResourceAccessMode.AUTOMATIC, settings
-                        )
-                    except ValidationError:
-                        wanted = False
+                    wanted = (
+                        await self.automatic_access_blocked(latest, target.resource, records)
+                        is None
+                    )
                 target = target.model_copy(update={"enabled": wanted})
                 current = await self._repository.get_entitlement(actor.tenant_id, grant_id)
                 await self._require_grant_limit_change(actor, target, current)

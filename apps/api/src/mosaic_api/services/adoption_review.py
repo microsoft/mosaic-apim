@@ -4,7 +4,7 @@ Only approving changes a cost center. The others save only the add, over the ver
 """
 
 import asyncio
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -60,7 +60,7 @@ from mosaic_api.services.cost_centers import (
     stored_cost_center,
 )
 from mosaic_api.services.directory import Actor
-from mosaic_api.services.entitlements import EntitlementService
+from mosaic_api.services.entitlements import EntitlementService, GovernedRecords
 from mosaic_api.services.model_access import leased_write
 from mosaic_api.services.model_adoption import ModelAdoptionService, adoption_audit
 from mosaic_api.services.model_classes import ADOPTION_SCOPE
@@ -184,7 +184,9 @@ class AdoptionReviewService:
             return added
         # The add is saved, whatever happens to the group's grant. The worker finishes that.
         try:
-            return await self.finish_access(actor, added)
+            await self.finish_access(
+                actor, [added], self._entitlements.governed_records(actor.tenant_id)
+            )
         except Exception as error:
             logger.warning(
                 "model_adoption_access_not_finished",
@@ -192,7 +194,7 @@ class AdoptionReviewService:
                 error_type=type(error).__name__,
                 exc_info=True,
             )
-            return await self.get(actor, adoption_id)
+        return await self.get(actor, adoption_id)
 
     async def _add(
         self, actor: Actor, adoption_id: str, expected_digest: str, lease: str
@@ -265,42 +267,61 @@ class AdoptionReviewService:
             details={"reason": "costCenterChanged"},
         )
 
-    async def finish_access(self, actor: Actor, adoption: Adoption) -> Adoption:
-        """Make the group's grant for an approved add with Automatic access, and note that it's
-        done. The cost center decides what's granted, so this can be run again at any time.
+    async def finish_access(
+        self, actor: Actor, adoptions: Sequence[Adoption], records: GovernedRecords
+    ) -> bool:
+        """Make the group's grants for approved adds of one cost center, and note what's done.
 
-        The sync leaves out a model that can't be used at the moment, without an error. Then the
-        grant is still to come, and the next run tries again.
+        Says whether it tried. It doesn't while none of the models can be used: then the grants are
+        still to come, and asking again costs next to nothing. What nobody will ever need ends here.
+        It can be run again at any time, because the cost center decides what's granted.
         """
 
-        made = False
-        center = await self._centers.get_cost_center(actor.tenant_id, adoption.cost_center_id)
-        wanted = center is not None and (
-            center.access_mode_for(adoption.resource) == CostCenterResourceAccessMode.AUTOMATIC
-        )
-        if center is not None and wanted:
-            key = exact_resource_key(adoption.resource)
-            made = any(
-                grant.enabled
-                and grant.revocation is None
-                and exact_resource_key(grant.resource) == key
-                for grant in await self._entitlements.sync_cost_center_access(actor, center.id)
-            )
+        center_id = adoptions[0].cost_center_id
+        center = await self._centers.get_cost_center(actor.tenant_id, center_id)
+        apis = await records.model_apis()
+        possible: list[Adoption] = []
+        for add in adoptions:
+            api = apis.get(add.resource.id)
+            if center is None:
+                await self._note_access(actor, add, None, "The cost center is gone.")
+            elif api is None or api.created_at != add.model_created_at:
+                await self._note_access(actor, add, None, "The model was removed.")
+            elif (
+                center.access_mode_for(add.resource) != CostCenterResourceAccessMode.AUTOMATIC
+            ):
+                await self._note_access(
+                    actor, add, None, "The cost center no longer gives it to every member."
+                )
+            elif (
+                await self._entitlements.automatic_access_blocked(center, add.resource, records)
+                is None
+            ):
+                possible.append(add)
+        if not possible:
+            return False
+        made = await self._entitlements.make_automatic_access(actor, center_id)
+        for add in possible:
+            if exact_resource_key(add.resource) in made:
+                await self._note_access(actor, add, True)
+        return True
+
+    async def _note_access(
+        self, actor: Actor, adoption: Adoption, synced: bool | None, why: str | None = None
+    ) -> None:
+        """Save that the grant is made, or that none is needed and why."""
+
+        action = "accessFinished" if synced else "accessNotNeeded"
         latest = await self.get(actor, adoption.id)
-        if latest.access_synced is not False or (wanted and not made):
-            return latest
-        # Nothing to make if the cost center is gone, or no longer gives it to every member.
-        finished = latest.model_copy(
-            update={"access_synced": True if wanted else None, "updated_at": self._clock()}
-        )
+        if latest.access_synced is not False:
+            return
+        noted = with_history(latest, self._clock(), actor.object_id, action, why)
         try:
-            return await self._save(actor, finished, "accessFinished")
+            await self._save(actor, noted.model_copy(update={"access_synced": synced}), action)
         except ConflictError:
             # The worker and the approval can both get here, and either may be first.
-            latest = await self.get(actor, adoption.id)
-            if latest.access_synced is False:
+            if (await self.get(actor, adoption.id)).access_synced is False:
                 raise
-            return latest
 
     async def _look_again(self, actor: Actor, adoption: Adoption) -> _Look:
         """The add as today's facts and bounds have it. Saves nothing."""

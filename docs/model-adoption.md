@@ -158,7 +158,8 @@ looked, it adds nothing and answers `409` with `adoptionChanged`. Read the held 
 To take a model back, remove it from the cost center as you would any other.
 
 With Automatic access, `accessSynced` is `false` until the group's grant is made. If that fails, or the model can't be used
-at that moment, the model is still added, and MOSAIC tries again every five minutes.
+at that moment, the model is still added. MOSAIC looks again every five minutes, for as long as it takes. If no grant is
+needed any more, for example because the cost center no longer gives the model to every member, `accessSynced` is empty.
 
 ## API for classes
 

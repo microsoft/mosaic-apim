@@ -10,16 +10,20 @@ from mosaic_api.cost_centers import (
     CostCenter,
     CostCenterLimit,
     CostCenterLimitsUpdate,
+    CostCenterResourceAccess,
     PersonLimits,
     PooledQuota,
+    exact_resource_key,
 )
-from mosaic_api.domain import EntitlementResource
+from mosaic_api.domain import EntitlementResource, ModelAccessSettings, Publication
 from mosaic_api.errors import ConflictError, UpstreamError
 from mosaic_api.model_adoption import Adoption, AdoptionApproval, AdoptionDismissal
 from mosaic_api.notifications import NotificationEvent
 from mosaic_api.repositories.base import LeaseLostError
 from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
+from mosaic_api.services import adoption_worker
 from mosaic_api.services.adoption_review import APPROVAL_TRIES
+from mosaic_api.services.adoption_worker import CENTERS_A_RUN
 from mosaic_api.services.cost_centers import stored_cost_center
 from mosaic_api.services.notifications import notification_summary, notification_title
 from test_adoption_worker import DAY, Bench, _add, bench, held
@@ -27,7 +31,7 @@ from test_cost_centers import ok
 from test_entra_cost_center_runtime import CENTER, audit
 from test_governed_lifecycle import ACTOR, TENANT
 from test_model_access_repositories import lease_fence
-from test_model_adoption import GENERAL, ROUTES, client, rule
+from test_model_adoption import GENERAL, NOW, ROUTES, client, rule
 
 __all__ = ["bench"]
 
@@ -62,6 +66,19 @@ async def held_in(bench: Bench, center_id: str, **changes: Any) -> Adoption:
 async def automatic(bench: Bench) -> Adoption:
     await bench.switch(True, automatic_access_allowed=True)
     return await held_in(bench, CENTER, access="automatic")
+
+
+async def automatic_in(bench: Bench, number: int) -> Adoption:
+    """The same for another model, among others that wait."""
+
+    await bench.rules_for(CENTER, rule(access="automatic"))
+    model = await bench.publish(number, bench.now + DAY)
+    await bench.classify("small")
+    await bench.worker.run()
+    return next(
+        item for item in await bench.adds()
+        if item.resource.id == model and item.cost_center_id == CENTER
+    )
 
 
 async def grants(bench: Bench) -> list[Any]:
@@ -661,13 +678,248 @@ async def test_a_grant_is_done_only_when_it_is_there(bench: Bench) -> None:
     assert grant.enabled
 
 
-async def test_a_grant_nobody_wants_any_more_is_not_needed(bench: Bench) -> None:
+@pytest.mark.parametrize("why", ["notAutomatic", "modelGone", "modelReplaced", "centerGone"])
+async def test_a_grant_nobody_will_need_ends_without_one(bench: Bench, why: str) -> None:
     add = await automatic(bench)
     await without_a_grant(bench, add)
-    await bench.change_center(resource_access=[])
+    if why == "notAutomatic":
+        await bench.change_center(
+            resource_access=[CostCenterResourceAccess(resource=add.resource, mode="requestOnly")]
+        )
+    elif why == "modelGone":
+        del bench.gateways.model_apis[add.resource.id]
+    elif why == "modelReplaced":
+        await bench.made(add.resource.id, bench.now + DAY)
+    else:
+        bench.drop_center(CENTER)
+    called = count_syncs(bench)
     await bench.worker.run()
-    assert (await bench.review.get(ACTOR, add.id)).access_synced is None
-    assert await grants(bench) == [] and await bench.store.list_unfinished(TENANT) == []
+    now = await bench.review.get(ACTOR, add.id)
+    assert (now.status, now.access_synced, now.history[-1].action) == (
+        "added", None, "accessNotNeeded",
+    )
+    assert now.history[-1].note and called == [] and await grants(bench) == []
+    assert await bench.store.list_unfinished(TENANT) == []
+
+
+def count_syncs(bench: Bench) -> list[str]:
+    """The cost centers whose access is synced from now on."""
+
+    sync, called = bench.grants.sync_cost_center_access, list[str]()
+
+    async def counted(actor: Any, center_id: str) -> Any:
+        called.append(center_id)
+        return await sync(actor, center_id)
+
+    bench.grants.sync_cost_center_access = counted  # type: ignore[method-assign]
+    return called
+
+
+async def leave(bench: Bench, model_id: str, **changes: Any) -> Publication:
+    """Change the model's publication, and give back how it was."""
+
+    model = await bench.gateways.get_model_api(TENANT, model_id)
+    assert model is not None and model.publication_id is not None
+    before = await bench.gateways.get_publication(TENANT, model.publication_id)
+    assert before is not None
+    await bench.gateways.record_publication_state(before.model_copy(update=changes))
+    return before
+
+
+UNUSABLE: dict[str, dict[str, Any]] = {
+    "noSettings": {"governed_access": None},
+    "keysOnly": {"governed_access": ModelAccessSettings(keys_enabled=True, entra_enabled=False)},
+    "unpublished": {"resources": [], "unpublished_at": NOW},
+}
+
+
+@pytest.mark.parametrize("why", ["fine", "groupNotVerified", *UNUSABLE])
+async def test_asking_first_and_the_sync_agree(bench: Bench, why: str) -> None:
+    add = await automatic(bench)
+    await without_a_grant(bench, add)
+    if why in UNUSABLE:
+        await leave(bench, add.resource.id, **UNUSABLE[why])
+    if why == "groupNotVerified":
+        found = await center(bench)
+        assert found.entra_binding is not None
+        await bench.change_center(
+            entra_binding=found.entra_binding.model_copy(
+                update={"verification_state": "failed", "verified_at": None}
+            )
+        )
+    blocked = await bench.grants.automatic_access_blocked(
+        await center(bench), add.resource, bench.grants.governed_records(TENANT)
+    )
+    made = await bench.grants.make_automatic_access(ACTOR, CENTER)
+    assert (blocked is None) == (why == "fine")
+    assert (exact_resource_key(add.resource) in made) == (why == "fine")
+
+
+@pytest.mark.parametrize("why", list(UNUSABLE))
+async def test_waiting_for_a_model_costs_no_sync_and_is_no_failure(bench: Bench, why: str) -> None:
+    add = await automatic(bench)
+    await without_a_grant(bench, add)
+    before = await leave(bench, add.resource.id, **UNUSABLE[why])
+    called = count_syncs(bench)
+    for _ in range(10):
+        await bench.worker.run()
+    assert called == [] and (await bench.review.get(ACTOR, add.id)).access_synced is False
+    await bench.gateways.record_publication_state(before)
+    await bench.worker.run()
+    assert called == [CENTER] and (await bench.review.get(ACTOR, add.id)).access_synced is True
+
+
+async def test_a_grant_for_another_group_is_not_this_ones(bench: Bench) -> None:
+    add = await automatic(bench)
+    await without_a_grant(bench, add)
+    sync = bench.grants.sync_cost_center_access
+
+    async def group_changes(actor: Any, center_id: str) -> Any:
+        found = await sync(actor, center_id)
+        before = await center(bench)
+        assert before.entra_binding is not None
+        # Straight into the store: another group was verified the moment the sync was done.
+        bench.put_center(
+            before.model_copy(
+                update={
+                    "entra_binding": before.entra_binding.model_copy(
+                        update={"group_object_id": "77777777-7777-4777-8777-777777777777"}
+                    )
+                }
+            )
+        )
+        return found
+
+    bench.grants.sync_cost_center_access = group_changes  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is False
+
+
+async def waiting_centers(bench: Bench, count: int, models: int = 1) -> None:
+    """Cost centers like Research, each with approved models and no grant yet."""
+
+    for number in range(1, models + 1):
+        await bench.publish(number)
+    found = [await bench.gateways.get_model_api(TENANT, f"model-{n + 1}") for n in range(models)]
+    like = await center(bench)
+    for number in range(count):
+        resources = [{"kind": "modelApi", "id": model.id} for model in found if model]
+        bench.put_center(
+            like.model_copy(
+                update={
+                    "id": f"center-{number:02}",
+                    "resource_access": [
+                        CostCenterResourceAccess.model_validate(
+                            {"resource": item, "mode": "automatic"}
+                        )
+                        for item in resources
+                    ],
+                }
+            )
+        )
+        await bench.store.record(
+            [
+                _add(
+                    number * models + at, status="added", access="automatic", access_synced=False,
+                    cost_center_id=f"center-{number:02}", resource=resources[at],
+                    model_created_at=model.created_at,
+                )
+                for at, model in enumerate(found) if model
+            ],
+            audit(),
+        )
+
+
+@pytest.mark.parametrize("state", [{"enabled": False}, {"revocation": "under way"}])
+async def test_a_grant_that_is_off_or_being_revoked_is_not_made(
+    bench: Bench, state: dict[str, Any]
+) -> None:
+    add = await automatic(bench)
+    sync = await without_a_grant(bench, add)
+
+    async def not_in_force(*args: Any) -> Any:
+        return [item.model_copy(update=state) for item in await sync(*args)]
+
+    bench.grants.sync_cost_center_access = not_in_force  # type: ignore[method-assign]
+    await bench.worker.run()
+    assert (await bench.review.get(ACTOR, add.id)).access_synced is False
+
+
+async def test_grants_that_wait_do_not_hold_up_one_that_can_be_made(bench: Bench) -> None:
+    """More of them than a run may try, and all older."""
+
+    await waiting_centers(bench, CENTERS_A_RUN + 5)
+    await leave(bench, "model-1", governed_access=None)
+    await bench.switch(True, automatic_access_allowed=True)
+    add = await automatic_in(bench, 2)
+    await without_a_grant(bench, add)
+    called = count_syncs(bench)
+    await bench.worker.run()
+    assert called == [CENTER] and (await bench.review.get(ACTOR, add.id)).access_synced is True
+
+
+async def test_one_sync_makes_every_grant_of_a_cost_center(bench: Bench) -> None:
+    await waiting_centers(bench, 1, models=5)
+    called = count_syncs(bench)
+    await bench.worker.run()
+    assert called == ["center-00"]
+    assert [item.access_synced for item in await bench.adds()] == [True] * 5
+
+
+async def failing_syncs(bench: Bench, then: Callable[[], None] = lambda: None) -> list[str]:
+    tried: list[str] = []
+
+    async def failing(_actor: Any, center_id: str) -> Any:
+        tried.append(center_id)
+        then()
+        raise UpstreamError("The directory is away")
+
+    bench.grants.sync_cost_center_access = failing  # type: ignore[method-assign]
+    return tried
+
+
+async def test_failing_grants_leave_room_for_new_models_and_take_turns(bench: Bench) -> None:
+    await waiting_centers(bench, 25)
+    await bench.classify("small")
+    tried = await failing_syncs(bench)
+    names = [f"center-{number:02}" for number in range(25)]
+    with pytest.raises(RuntimeError, match="20 cost centers"):
+        await bench.worker.run()
+    # The oldest first, and the new model still got its turn.
+    assert tried == names[:CENTERS_A_RUN] and len(await bench.events()) == 1
+    tried.clear()
+    with pytest.raises(RuntimeError):
+        await bench.worker.run()
+    # Those it hadn't come to, then those that failed longest ago.
+    assert tried == [*names[20:], *names[:15]]
+    tried.clear()
+    with pytest.raises(RuntimeError):
+        await bench.worker.run()
+    assert tried == [*names[15:], *names[:10]]
+
+
+async def test_slow_grants_leave_time_for_new_models(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await waiting_centers(bench, 5)
+    await bench.classify("small")
+    clock = [0.0]
+    monkeypatch.setattr(adoption_worker, "monotonic", lambda: clock[0])
+    tried = await failing_syncs(bench, lambda: clock.append(clock.pop() + 60))
+    with pytest.raises(RuntimeError, match="2 cost centers"):
+        await bench.worker.run()
+    # Nothing is started after 100 seconds. The one that was under way then was finished.
+    assert len(tried) == 2 and len(await bench.events()) == 1
+
+
+async def test_the_list_of_what_waits_starts_with_the_oldest(bench: Bench) -> None:
+    for start in range(0, 520, 40):
+        await bench.store.record(
+            [_add(n, status="added", access_synced=False) for n in range(start, start + 40)],
+            audit(),
+        )
+    found = await bench.store.list_unfinished(TENANT)
+    assert len(found) == 500 and [item.id for item in found[:2]] == ["add-000", "add-001"]
 
 
 async def test_turning_it_off_while_grants_are_made_holds_nothing_new(bench: Bench) -> None:
@@ -729,18 +981,18 @@ async def test_the_worker_can_finish_first_while_the_approval_is_saving(bench: B
     bench.store.record = late  # type: ignore[method-assign]
     finish, answers = bench.review.finish_access, list[Any]()
 
-    async def seen(*args: Any) -> Adoption:
+    async def seen(*args: Any) -> bool:
         try:
             answers.append(await finish(*args))
         except ConflictError as error:
             answers.append(error)
             raise
-        return cast(Adoption, answers[-1])
+        return cast(bool, answers[-1])
 
     bench.review.finish_access = seen  # type: ignore[method-assign]
     assert (await approve(bench, add)).access_synced is True
     # Neither of them reports a failure for what the other has done.
-    assert [item.access_synced for item in answers] == [True, True]
+    assert answers == [True, True]
     assert [item["action"] for item in bench.audits()].count("modelAdoption.accessFinished") == 1
 
 

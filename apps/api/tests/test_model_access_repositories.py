@@ -152,12 +152,12 @@ class Container:
         if (clause := " AND c.accessSynced = false") in rest:
             rest = rest.replace(clause, "")
             found = [item for item in found if item["accessSynced"] is False]
-        if newest := re.fullmatch(
-            r" ORDER BY c\.createdAt DESC OFFSET (\d+) LIMIT (\d+)", rest
+        if page := re.fullmatch(
+            r" ORDER BY c\.createdAt (ASC|DESC) OFFSET (\d+) LIMIT (\d+)", rest
         ):
             rest = ""
-            found.sort(key=lambda item: item["createdAt"], reverse=True)
-            found = found[int(newest[1]) :][: int(newest[2])]
+            found.sort(key=lambda item: item["createdAt"], reverse=page[1] == "DESC")
+            found = found[int(page[2]) :][: int(page[3])]
         if rest:
             raise NotImplementedError(query)
         for document in found:

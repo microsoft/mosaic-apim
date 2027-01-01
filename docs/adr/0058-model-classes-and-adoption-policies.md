@@ -169,6 +169,12 @@ for each, a notice to administrators, and the lease.
 - **Only Automatic access makes a grant**, the group's own, through the same code as a save by hand. That happens after
   the transaction. If it fails the model is still added, and the worker makes the grant later. An administrator still
   applies it to the gateway.
+- **A grant is noted as made only when it's there**: for this model and the cost center's verified group, enabled, and not
+  being revoked. A model that can't be used at the moment may come back in months. So its grant waits without end, and
+  a run asks first, from records it has read, before it tries. It ends when nobody will need it: the cost center or the
+  model is gone, or the access isn't Automatic any more.
+- **Grants can't use up a run.** One try makes all of a cost center's. A run makes 20 tries at most, failures included,
+  starts none after 100 of its 300 seconds, and takes those that failed last.
 
 ### Records
 

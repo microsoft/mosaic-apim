@@ -18,6 +18,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import Any
 
 import structlog
@@ -69,7 +70,9 @@ ADOPTION_ACTOR = "system:model-adoption"
 # How long a new model may wait for a class. Rules never look at one that got none in that time.
 CLASS_WITHIN = timedelta(days=30)
 MODELS_A_RUN = 5
-GRANTS_A_RUN = 20
+# Of a run's 300 seconds. What's under way then is finished, and nothing more is started.
+CENTERS_A_RUN = 20
+GRANTS_WITHIN_SECONDS = 100
 # With the audit entry, well inside the 100 operations and 2 MB of one Cosmos DB transaction.
 ADDS_A_SAVE = 40
 
@@ -113,6 +116,9 @@ class AdoptionWorker:
         self._clock = clock
         # Models that failed when they were last looked at. Others go before them.
         self._failed: set[str] = set()
+        # Cost centers whose grants failed, each with a number that grows with every failure.
+        self._no_grant: dict[str, int] = {}
+        self._failures = 0
 
     async def run(self) -> None:
         """Finish what was approved, then look at new models. One failure doesn't stop the rest."""
@@ -137,26 +143,41 @@ class AdoptionWorker:
             )
 
     async def _finish_access(self) -> int:
-        """Make the grants that couldn't be made when an add was approved. Counts failures."""
+        """Make the grants that couldn't be made when an add was approved. Counts failures.
 
-        done, failed = 0, set[str]()
+        One try makes every grant of a cost center. Tries are limited by number and by time, so new
+        models always get their turn. A cost center that failed goes after those that haven't, and
+        after those that failed longer ago.
+        """
+
+        waiting: dict[str, list[Adoption]] = {}
         for add in await self._repository.list_unfinished(self._tenant):
-            if done == GRANTS_A_RUN:
+            waiting.setdefault(add.cost_center_id, []).append(add)
+        self._no_grant = {key: at for key, at in self._no_grant.items() if key in waiting}
+        if not waiting:
+            return 0
+        records = self._entitlements.governed_records(self._tenant)
+        started, tried, failed = monotonic(), 0, 0
+        for center_id in sorted(waiting, key=lambda item: self._no_grant.get(item, 0)):
+            if tried == CENTERS_A_RUN or monotonic() - started >= GRANTS_WITHIN_SECONDS:
                 break
-            if add.cost_center_id in failed:
-                continue
             try:
-                await self._review.finish_access(self._actor, add)
-                done += 1
+                tried += await self._review.finish_access(
+                    self._actor, waiting[center_id], records
+                )
+                self._no_grant.pop(center_id, None)
             except Exception as error:
-                failed.add(add.cost_center_id)
+                tried += 1
+                failed += 1
+                self._failures += 1
+                self._no_grant[center_id] = self._failures
                 logger.warning(
                     "model_adoption_access_not_finished",
-                    adoption_id=add.id,
+                    cost_center_id=center_id,
                     error_type=type(error).__name__,
                     exc_info=True,
                 )
-        return len(failed)
+        return failed
 
     async def _look_at_new(self, settings: AdoptionSettings, started_at: datetime) -> int:
         """Look at the oldest new models. Counts failures."""
