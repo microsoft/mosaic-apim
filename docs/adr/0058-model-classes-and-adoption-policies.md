@@ -131,19 +131,22 @@ A worker looks at the oldest new models first, five in a run. For each it makes 
 *adoption* for each cost center whose rules match. An adoption keeps the rule, the limits, the prices and every check as
 they were, and says who wrote the rule.
 
-- **It only makes records, and never replaces one.** Their IDs come from the model and the cost center. So a second
-  worker, or a run after one that stopped halfway, finds what's there and makes only what's missing. The event is saved
-  last, and says that the model is done.
+- **The event and its adoptions are saved together**, 40 adoptions in one save, and the notice with the last. Their IDs
+  come from the model and the cost center, so a second worker can't make them again. If more cost centers match, the
+  event names those still to come, and each save replaces the version the one before left. So a worker that decided
+  earlier can't add to it later. A later run goes on with exactly those cost centers, by the rules they have then. A
+  rule turned on in the meantime doesn't reach back.
 - **It writes no cost center, rule, bound, class, grant or gateway.** So it needs no turn at the lease that saves of
   rules share, and never makes one wait. A held model is a proposal. If a rule or bound changes while it's being made,
   the check before approval finds that.
-- **One model that fails doesn't stop the others.** The run goes on, and then reports that it failed.
+- **One model that fails doesn't stop the others.** The run goes on, and then reports that it failed. The next run looks
+  at it after those that haven't failed.
 - **Administrators get one notice for each model**, however many cost centers hold it.
 - **Someone can check a held model again, or dismiss it.** A check uses the rule and limits as they were, with today's
   prices, bounds and class. If the model or the cost center is gone, or someone has set the model there by hand, the
   adoption is closed as superseded. Neither changes a cost center.
 - **A run with nothing to do reads little:** the settings, the list of model records, and once a model was published
-  since, the list of events. With the switch off it reads only the settings.
+  since, the events of those models. With the switch off it reads only the settings.
 
 **Nothing starts the worker yet**, because nobody can approve what it would hold.
 

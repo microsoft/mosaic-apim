@@ -94,14 +94,15 @@ async def list_adoptions(
     auth: Admin,
     status: Annotated[list[AdoptionStatus] | None, Query()] = None,
     cost_center_id: Annotated[str | None, Query(alias="costCenterId", max_length=128)] = None,
+    skip: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
 ) -> list[Adoption]:
     """New models that rules matched, the newest first and 500 at most.
 
-    Without a ``status``, those that are held or blocked.
+    Without a ``status``, those that are held or blocked. ``skip`` goes past the newest ones.
     """
 
     return await _review(request).list_adoptions(
-        _actor(auth), statuses=status or (), cost_center_id=cost_center_id
+        _actor(auth), statuses=status or (), cost_center_id=cost_center_id, skip=skip
     )
 
 
