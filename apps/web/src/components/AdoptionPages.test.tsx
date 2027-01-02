@@ -259,6 +259,12 @@ describe('a cost center’s rules', () => {
     await user.click(button('Preview'))
     expect(await screen.findByText('This preview is of your unsaved rules.')).toBeVisible()
     await waitFor(() => expect(api.previewAdoptionPolicy).toHaveBeenLastCalledWith('support', [second], 0))
+    expect(await screen.findByRole('cell', { name: 'Bigger models' })).toBeVisible()
+    // One more change, and it isn't a preview of what would be saved any more.
+    await user.type(screen.getByRole('textbox', { name: 'Tokens a minute for each person by Bigger models' }), '1')
+    expect(screen.queryByText('This preview is of your unsaved rules.')).not.toBeInTheDocument()
+    expect(await screen.findByRole('cell', { name: 'Small models' })).toBeVisible()
+    expect(screen.queryByRole('cell', { name: 'Bigger models' })).not.toBeInTheDocument()
   })
 
   it('asks before leaving with unsaved rules', async () => {

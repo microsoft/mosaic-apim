@@ -201,6 +201,8 @@ export function CostCenterNewModels({ costCenter }: { costCenter: CostCenter }) 
   function update(next: RuleDraft[]) {
     setSaved(false)
     if (save.isError && !stale) save.reset()
+    // It was of the rules before this change.
+    setPreviewed(null)
     setDraft({ base, rules: next })
   }
   const change = (id: string, values: Partial<RuleDraft>) => update(rules.map((item) => item.id === id ? { ...item, ...values } : item))
