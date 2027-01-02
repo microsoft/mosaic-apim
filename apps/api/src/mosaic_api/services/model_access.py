@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Coroutine, Iterable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -151,13 +151,97 @@ async def save_release(repository: GatewayRepository, record: PublishRun) -> Pub
     return saved
 
 
+async def even_if_stopped[T](work: Coroutine[Any, Any, T]) -> T:
+    """Run one call to its end, even if this job is stopped meanwhile. Then stop.
+
+    For the calls that take a lock that never expires, or let go of it. A restart of the API stops
+    jobs, and so does a scheduled job's time limit. Stopped in the middle of such a call, nobody
+    knows whether the store has done it, and the lock could stay behind. The call keeps the store's
+    own time limits, so the job stops that much later at most.
+    """
+
+    # Started at once, so a call that has nothing to wait for gives no other job a turn. Python
+    # 3.12 can only do that with the loop passed in.
+    call = asyncio.Task(work, loop=asyncio.get_running_loop(), eager_start=True)
+    stop: asyncio.CancelledError | None = None
+    while not call.done():
+        try:
+            await asyncio.wait({call})
+        except asyncio.CancelledError as error:
+            stop = stop or error
+    if stop is None:
+        return call.result()
+    if not call.cancelled() and (failure := call.exception()) is not None:
+        raise stop from failure
+    raise stop
+
+
+async def take_lock(
+    repository: GatewayRepository, tenant_id: str, item_id: str, owner_id: str
+) -> None:
+    """Take a lock that never expires, or leave none behind.
+
+    ``owner_id`` belongs to this one attempt, so a lock that names it can only be this one. Without
+    that, letting go could take the lock from another attempt.
+    """
+
+    try:
+        await even_if_stopped(repository.acquire_publication_lock(tenant_id, item_id, owner_id))
+    except ConflictError as error:
+        if error.details.get("lockOwner") != owner_id:
+            raise
+        # The store had saved it. Its client asked again, because the answer didn't arrive.
+    except BaseException:
+        # Stopped, or the answer was lost. The store may have saved the lock all the same.
+        try:
+            await release_if_held(repository, tenant_id, item_id, owner_id)
+        except Exception as error:
+            # The stop, or why the lock wasn't taken, is what the caller has to hear.
+            logger.warning(
+                "publication_lock_not_released", item_id=item_id, owner_id=owner_id,
+                error_type=type(error).__name__,
+            )
+        raise
+
+
 async def release_if_held(
     repository: GatewayRepository, tenant_id: str, item_id: str, owner_id: str
 ) -> None:
     """Let go of a lock, unless its owner doesn't hold it any more."""
 
-    with suppress(ConflictError):
-        await repository.release_publication_lock(tenant_id, item_id, owner_id)
+    await release_in_order(repository, tenant_id, [item_id], owner_id)
+
+
+async def release_in_order(
+    repository: GatewayRepository, tenant_id: str, item_ids: Sequence[str], owner_id: str
+) -> None:
+    """Let go of an owner's locks, one after the other. A stop waits until all of them are done.
+
+    If one can't be let go of, the ones after it stay too. So the last is the one that recovery
+    looks for, and as long as any is held, it's there to be found.
+    """
+
+    async def release() -> None:
+        for item_id in item_ids:
+            with suppress(ConflictError):
+                await repository.release_publication_lock(tenant_id, item_id, owner_id)
+
+    try:
+        await even_if_stopped(release())
+    except asyncio.CancelledError as stop:
+        _log_kept_lock(stop, item_ids[-1], owner_id)
+        raise
+
+
+def _log_kept_lock(stop: asyncio.CancelledError, item_id: str, owner_id: str) -> None:
+    """The stop is what's reported, so nobody would hear that a lock couldn't be let go of."""
+
+    failure = stop.__cause__
+    if failure is not None and not isinstance(failure, ConflictError):
+        logger.warning(
+            "publication_lock_not_released", item_id=item_id, owner_id=owner_id,
+            error_type=type(failure).__name__,
+        )
 
 
 def gateway_mutation_scope(gateway_id: str) -> str:
@@ -383,15 +467,22 @@ async def publication_lock(
     """Serialize mutations or credential reads; yield the owner for checks inside the lock."""
 
     owner = new_id("mutation")
-    await repository.acquire_publication_lock(tenant_id, publication_id, owner)
+    # Known here before the store has it, so that recovery can't release it while it's being taken.
     _LOCAL_MUTATIONS.add(owner)
     try:
-        yield owner
-    finally:
+        await take_lock(repository, tenant_id, publication_id, owner)
         try:
-            await repository.release_publication_lock(tenant_id, publication_id, owner)
+            yield owner
         finally:
-            _LOCAL_MUTATIONS.discard(owner)
+            try:
+                await even_if_stopped(
+                    repository.release_publication_lock(tenant_id, publication_id, owner)
+                )
+            except asyncio.CancelledError as stop:
+                _log_kept_lock(stop, publication_id, owner)
+                raise
+    finally:
+        _LOCAL_MUTATIONS.discard(owner)
 
 
 class ScopeBusyError(ConflictError):
