@@ -656,6 +656,25 @@ embeddings remain disabled read-only intent, not current save or enforcement pro
   </tr>
   <tr>
     <td colspan="2" valign="top">
+      <img src="images/screenshots/console-cost-center-new-models.png" alt="A cost center's New models section: a switch, one model waiting for approval, two rules edited in a table, and a preview of what they would do with today's models">
+      <p><b>A cost center's rules for new models.</b> Say once what happens when a model of a class is new:
+      who gets it, with which limits, and whether someone is asked. The preview runs them on today's models.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-new-models-waiting.png" alt="New models waiting for approval, one row for each model and cost center, with one open to show why it waits and what it costs">
+      <p><b>New models waiting for approval.</b> See who would get each new model and its limits, and
+      approve or dismiss it. Details say why it waits.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/screenshots/console-new-model-settings.png" alt="The New models settings: a switch that holds new models, two switches that aren't available yet, and what a rule may do with each class">
+      <p><b>What rules may do.</b> Turn on holding new models, and set the most any cost center's rule may do
+      with each class.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
       <img src="images/screenshots/console-cost-center-request-review.png" alt="Cost-center request review with the submitted proposal, optional group suggestion, explicit group-setup choices, and deferred setup">
       <p><b>Review a cost-center request.</b> Review the submitted purpose and optional group
       suggestion, then choose the center's setup and whether to add its requester. Approval,

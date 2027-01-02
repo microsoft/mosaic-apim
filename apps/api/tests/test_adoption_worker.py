@@ -29,6 +29,7 @@ from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionR
 from mosaic_api.services import adoption_worker
 from mosaic_api.services.adoption_review import AdoptionReviewService
 from mosaic_api.services.adoption_worker import ADDS_A_SAVE, ADOPTION_ACTOR, AdoptionWorker
+from mosaic_api.services.notification_links import request_path
 from mosaic_api.services.notifications import notification_title
 from test_cost_centers import ok
 from test_entra_cost_center_runtime import CENTER, audit
@@ -904,7 +905,9 @@ async def test_the_notice_is_one_an_earlier_version_can_read(bench: Bench) -> No
     assert notice["data"]["resourceName"] == "Model 001"
     if isinstance(bench.store, InMemoryModelAdoptionRepository):
         [event] = bench.store.notification_events.values()
-        assert notification_title(event) == "MOSAIC: A new model needs your review"
+        assert notification_title(event) == "MOSAIC: Model 001 is new and needs your review"
+        assert request_path(event.subject, "admin") == "/entitlements?tab=newModels"
+        assert request_path(event.subject, "portal") is None
 
 
 async def test_the_audit_says_what_was_held_without_the_names_people_typed(bench: Bench) -> None:

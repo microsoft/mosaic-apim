@@ -38,6 +38,7 @@ import {
   GlobeRegular,
   MailRegular,
   SettingsRegular,
+  SparkleRegular,
   WarningRegular,
   WeatherMoonRegular,
 } from '@fluentui/react-icons'
@@ -51,6 +52,7 @@ import { ReviewEnvironmentSuggestionsDialog } from '../components/ReviewEnvironm
 import { PageHeader } from '../components/PageHeader'
 import { SectionLayout, usePageSection } from '../components/SectionLayout'
 import { ApprovalAiSettings } from '../components/ApprovalAiSettings'
+import { NewModelSettings } from '../components/NewModelSettings'
 import { NotificationSettings } from '../components/NotificationSettings'
 import { CostCenterSettings } from '../components/CostCenterSettings'
 import { DirectoryConfiguration } from '../components/DirectoryConfiguration'
@@ -677,6 +679,7 @@ export function SettingsPage() {
     { value: 'approvalAi', label: 'AI approval assistance', icon: <SettingsRegular />, description: 'Configure a governed model for advisory review. Saved intent, connection verification, and response-contract readiness are distinct.' },
     { value: 'notifications', label: 'Notifications', icon: <MailRegular />, description: 'Configure shared channels, administrator routing, Teams destinations, and inspect delivery evidence.' },
     { value: 'costCenters', label: 'Cost centers', icon: <SettingsRegular />, description: 'Persisted portal request controls and separate directory capability status.' },
+    { value: 'newModels', label: 'New models', icon: <SparkleRegular />, description: 'Whether MOSAIC holds new models for cost centers, and the most any rule may do.' },
     { value: 'runtime', label: 'Runtime configuration', icon: <SettingsRegular />, description: 'Read-only deployed configuration. Change deployment settings outside this page.' },
     { value: 'appearance', label: 'Appearance', icon: <WeatherMoonRegular />, description: 'Choose your own mode and colors, and set the colors everyone in the organization sees.' },
   ]
@@ -716,6 +719,7 @@ export function SettingsPage() {
       {section === 'approvalAi' && <ApprovalAiSettings />}
       {section === 'notifications' && <NotificationSettings />}
       {section === 'costCenters' && <CostCenterSettings />}
+      {section === 'newModels' && <NewModelSettings />}
 
         {section === 'runtime' && <Card className={styles.card}>
           <div className={styles.cardHeader}>

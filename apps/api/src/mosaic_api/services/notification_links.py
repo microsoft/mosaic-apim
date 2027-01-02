@@ -5,14 +5,19 @@ A link is an address, never authority: the page it opens signs the person in and
 
 from urllib.parse import quote
 
+from mosaic_api.model_adoption import ADOPTION_INTEGRATION
 from mosaic_api.notifications import NotificationPersona, NotificationSubject
 
 _NAMED_KINDS = {"costCenter", "costCenterMembership", "costCenterChange"}
 
 
 def request_path(subject: NotificationSubject, persona: NotificationPersona | None) -> str | None:
-    """The page for the request a notice is about, or None when it isn't about one."""
+    """The page for what a notice asks or says about a request or a new model, or None."""
 
+    if subject.integration == ADOPTION_INTEGRATION and persona == "admin":
+        if subject.cost_center_id:
+            return f"/cost-centers/{quote(subject.cost_center_id, safe='')}?tab=newModels"
+        return "/entitlements?tab=newModels"
     if not subject.request_id:
         return None
     request = quote(subject.request_id, safe="")

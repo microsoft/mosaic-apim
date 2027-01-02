@@ -889,12 +889,48 @@ async def test_a_limit_on_something_gone_stops_the_next_model_too(desk: Desk) ->
         [item] = (await desk.preview(rule(access=access), center=center)).items
         assert item.when_on.outcome == "blocked"
         messages = [check.message for check in item.when_on.checks if check.code == "notPossible"]
-        with pytest.raises(ValidationError) as refused:
+        assert len(messages) == 1 and "a limit on a model that MOSAIC no longer has" in messages[0]
+        assert current.name in messages[0] and "Its ID is gone." in messages[0]
+        with pytest.raises(ValidationError):
             await desk.cost_centers.set_limits(
                 ACTOR, center, CostCenterLimitsUpdate(limits=[gone])
             )
-        # The same check, so the same words.
-        assert messages == [refused.value.message]
+
+
+async def test_every_limit_on_something_gone_is_named(desk: Desk) -> None:
+    """Fixing one at a time would take a check for each."""
+
+    await desk.classify("small")
+    await desk.bound()
+    gone = [
+        EntitlementResource(kind="modelApi", id="old-model"),
+        EntitlementResource(kind="poolModel", id="old-member", scope_id="old-pool"),
+        EntitlementResource(kind="mcpServer", id="old-server"),
+    ]
+    await desk.change_center(
+        limits=[CostCenterLimit(resource=item, pool={"monthly_calls": 5}) for item in gone]
+    )
+    [item] = (await desk.preview(rule())).items
+    messages = [check.message for check in item.when_on.checks if check.code == "notPossible"]
+    named = [
+        next((found.id for found in gone if f"Its ID is {found.id}." in message), None)
+        for message in messages
+    ]
+    assert [item for item in named if item] == ["old-model", "old-member", "old-server"]
+    assert "a model in the pool old-pool that" in messages[1]
+    assert "a limit on an MCP server that" in messages[2]
+    many = [
+        CostCenterLimit(
+            resource=EntitlementResource(kind="modelApi", id=f"old-{number}"),
+            pool={"monthly_calls": 5},
+        )
+        for number in range(13)
+    ]
+    await desk.change_center(limits=many)
+    [item] = (await desk.preview(rule())).items
+    messages = [check.message for check in item.when_on.checks if check.code == "notPossible"]
+    assert "3 more of its limits are like that." in messages
+    assert len([text for text in messages if "Its ID is old-" in text]) == 10
 
 
 async def test_prices_are_read_only_for_the_models_shown(desk: Desk) -> None:

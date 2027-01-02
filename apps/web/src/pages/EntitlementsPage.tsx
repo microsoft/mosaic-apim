@@ -14,7 +14,7 @@ import {
   Title3,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
-import { AddRegular, KeyRegular, PersonClockRegular, ShieldCheckmarkRegular, SettingsRegular } from '@fluentui/react-icons'
+import { AddRegular, KeyRegular, PersonClockRegular, ShieldCheckmarkRegular, SettingsRegular, SparkleRegular } from '@fluentui/react-icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link as RouterLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
@@ -37,6 +37,7 @@ import { PrincipalKindBadge } from '../components/PrincipalKindBadge'
 import { IdentityAvatar } from '../components/IdentityAvatar'
 import { AccessRequestDetail } from '../components/AccessRequestDetail'
 import { RequestFormEditor } from '../components/RequestFormEditor'
+import { NewModelAdds } from '../components/NewModelAdds'
 import { ModelAccessSettingsPanel } from '../components/ModelAccessSettingsPanel'
 import { ApprovalPolicies } from '../components/ApprovalPolicies'
 import { BulkApprovalWorkspace } from '../components/BulkApprovalWorkspace'
@@ -232,6 +233,7 @@ const ACCESS_SECTIONS = [
   { value: 'grants', label: 'Grants', icon: <KeyRegular />, description: 'Saved grants describe desired access. Saving, disabling, or revoking a grant does not by itself apply gateway changes.' },
   { value: 'effective', label: 'Effective access & overlaps', icon: <ShieldCheckmarkRegular />, description: 'Inspect recorded access paths and precedence. This is desired state, not a live runtime authorization test.' },
   { value: 'requests', label: 'Requests', icon: <PersonClockRegular />, description: 'People asking for access. Approving saves the decision; an administrator still applies the access afterward.' },
+  { value: 'newModels', label: 'New models', icon: <SparkleRegular />, description: 'Models that cost centers\u2019 rules matched. Approving one gives that cost center the model.' },
   { value: 'approvalPolicies', label: 'Approval policies', icon: <ShieldCheckmarkRegular />, description: 'Policies can approve simple requests for you. An administrator still applies the access afterward.' },
   { value: 'requestForm', label: 'Request form', icon: <PersonClockRegular />, description: 'Versioned questions for individual portal resource requests. Answers are review context, never authority.' },
   { value: 'settings', label: 'Model access settings', icon: <SettingsRegular />, description: 'Choose a published model to configure its authentication methods and review all saved grants and settings together.' },
@@ -1036,6 +1038,7 @@ export function EntitlementsPage() {
       )}
 
       <SectionLayout label="Entitlements" sections={ACCESS_SECTIONS} active={activeSection} onSelect={selectSection}>
+      {activeSection === 'newModels' && <NewModelAdds />}
       {activeSection === 'requestForm' && <RequestFormEditor environments={environmentCatalog.data}
         resources={resourceOptions.map(option => ({ label: option.label, resource: {
           kind: option.kind, id: option.id, scopeId: option.scopeId ?? null,

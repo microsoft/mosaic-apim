@@ -65,7 +65,7 @@ from mosaic_api.services.adoption_rules import (
     propose,
     rule_limits,
 )
-from mosaic_api.services.cost_centers import LIMIT_TARGET_GONE, load_book
+from mosaic_api.services.cost_centers import load_book
 from mosaic_api.services.directory import Actor
 from mosaic_api.services.entitlements import EntitlementService, GovernedRecords
 from mosaic_api.services.environments import load_environment_catalog
@@ -84,6 +84,7 @@ logger = structlog.get_logger()
 
 # Each model that a rule matches costs the checks a real add would make.
 MAX_PREVIEWED = 50
+MAX_GONE_NAMED = 10
 
 
 @dataclass(frozen=True)
@@ -554,24 +555,35 @@ class ModelAdoptionService:
 
     @staticmethod
     async def stale_limits(center: CostCenter, records: GovernedRecords) -> list[str]:
-        """What the cost center's own limits would have refused. The same for every model.
+        """Which of the cost center's own limits would stop any add, because their target is gone.
 
         By hand, limits are saved as one list, so one that names something gone stops them all.
         ``require_limit_target`` says the same, with a read for each limit.
         """
 
+        gone: list[str] = []
         for limit in center.limits:
             resource = limit.resource
+            where = ""
             if resource.kind == EntitlementResourceKind.MODEL_API:
-                known = resource.id in await records.model_apis()
+                kind, known = "a model", resource.id in await records.model_apis()
             elif resource.kind == EntitlementResourceKind.POOL_MODEL:
                 pool = (await records.model_pools()).get(resource.scope_id or "")
+                kind = "a model"
                 known = pool is not None and any(item.id == resource.id for item in pool.models)
+                where = f" in the pool {pool.display_name if pool else resource.scope_id}"
             else:
-                known = resource.id in await records.mcp_servers()
+                kind, known = "an MCP server", resource.id in await records.mcp_servers()
             if not known:
-                return [LIMIT_TARGET_GONE]
-        return []
+                gone.append(
+                    f"{center.name} has a limit on {kind}{where} that MOSAIC no longer has. "
+                    f"Remove that limit first. Its ID is {resource.id}."
+                )
+        if len(gone) > MAX_GONE_NAMED:
+            # Each of these is saved with every add it blocks.
+            more = len(gone) - MAX_GONE_NAMED
+            gone = [*gone[:MAX_GONE_NAMED], f"{more} more of its limits are like that."]
+        return gone
 
     async def refused(
         self,

@@ -43,7 +43,7 @@ import { isUnpublished } from '../publication-state'
 import type { EntitlementResource } from '../types'
 import { EmptyState, ErrorState, Loading } from './AsyncState'
 import { useDialogFocusReturn } from './useDialogFocusReturn'
-import { WorkspaceLeaveGuard } from './WorkspaceLeaveGuard'
+import { type RequestWorkspaceLeave, WorkspaceLeaveGuard } from './WorkspaceLeaveGuard'
 import styles from './ModelClasses.module.css'
 
 const SHOWN = 50
@@ -143,7 +143,7 @@ function ClassCell({ model, classes, value, suggestion, disabled, onChoose }: {
   </>
 }
 
-function ClassEditor({ classes, inUse, pending, error, onDirty, onSave, onClose }: {
+function ClassEditor({ classes, inUse, pending, error, onDirty, onSave, onClose, askFirst }: {
   classes: readonly ModelClass[]
   /** Classes a model has, saved or chosen on the page. */
   inUse: ReadonlySet<string>
@@ -153,6 +153,8 @@ function ClassEditor({ classes, inUse, pending, error, onDirty, onSave, onClose 
   onDirty: () => void
   onSave: (classes: ModelClass[]) => void
   onClose: () => void
+  /** Asks whether to drop what was typed, and closes only after a yes. */
+  askFirst: RequestWorkspaceLeave
 }) {
   // What was open when the editor was, so a new key never matches a class that's being removed.
   const [before] = useState(classes)
@@ -169,8 +171,10 @@ function ClassEditor({ classes, inUse, pending, error, onDirty, onSave, onClose 
   const change = (id: string, values: Partial<ClassDraft>) =>
     update(drafts.map((item) => item.id === id ? { ...item, ...values } : item))
   return <Dialog open surfaceMotion={surfaceMotion} onOpenChange={(_, data) => {
-    // A click beside the editor shouldn't throw away what was typed.
-    if (!data.open && !pending && !(dirty && data.type === 'backdropClick')) onClose()
+    if (data.open || pending) return
+    if (!dirty) onClose()
+    // A click beside the editor shouldn't throw away what was typed, and Escape asks first.
+    else if (data.type !== 'backdropClick') askFirst(onClose)
   }}>
     <DialogSurface ref={surface}><DialogBody>
       <DialogTitle>Classes</DialogTitle>
@@ -349,7 +353,7 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
   }
   const listError = save.isError && save.variables.from === 'list' && !STALE.has(reasonOf(save.error) ?? '')
 
-  return <WorkspaceLeaveGuard dirty={changed > 0 || editorDirty} pending={save.isPending}>{() => <div className={styles.page}>
+  return <WorkspaceLeaveGuard dirty={changed > 0 || editorDirty} pending={save.isPending}>{(askFirst) => <div className={styles.page}>
     {notice && <MessageBar ref={noticeRef} className={styles.notice} intent={notice.intent}
       politeness={notice.intent === 'warning' ? 'assertive' : 'polite'} layout="multiline">
       <MessageBarBody><strong>{notice.title}</strong> {notice.text}</MessageBarBody>
@@ -418,7 +422,7 @@ export function ModelClasses({ mutationKey }: { mutationKey?: readonly unknown[]
       </div>
     </div>}
     {editing && <ClassEditor classes={editing.classes} inUse={new Set([...savedClasses(editing).values(), ...chosen.values()])} pending={save.isPending}
-      error={save.isError && save.variables.from === 'editor' ? save.error : null} onDirty={() => setEditorDirty(true)}
+      error={save.isError && save.variables.from === 'editor' ? save.error : null} onDirty={() => setEditorDirty(true)} askFirst={askFirst}
       onClose={() => { save.reset(); closeEditor() }}
       onSave={(next) => save.mutate({ from: 'editor', classes: next, base: editing, changes: NO_CHANGES })} />}
   </div>}</WorkspaceLeaveGuard>

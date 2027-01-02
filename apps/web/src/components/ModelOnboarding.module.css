@@ -70,7 +70,7 @@
 .window + .window { padding-top: 14px; border-top: 1px dashed var(--mosaic-border); }
 .dialog.dialog { width: 780px; max-width: calc(100vw - 32px); }
 
-.scroll { overflow-x: auto; }
+.scroll { position: relative; overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; text-align: left; }
 .table th { font-weight: 600; }
 .table thead th { font-size: 13px; color: var(--mosaic-text-muted); }

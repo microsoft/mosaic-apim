@@ -1,0 +1,17 @@
+/* Rules for new models, on a cost center's page, in Entitlements and in Settings. The rest is ModelOnboarding.module.css. */
+.sub { display: block; color: var(--mosaic-text-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.reasons { display: grid; gap: 6px; margin: 0; padding-inline-start: 20px; line-height: 1.5; }
+.switches { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 2px 24px; }
+.fields { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; margin-top: 12px; }
+.amount { display: flex; gap: 8px; }
+/* Strong enough to win over index.css, which lets every select shrink to nothing. */
+td > .select.select { min-width: 184px; max-width: 320px; }
+.amountCell { width: 116px; }
+.switchCard { align-content: start; }
+.rowActions { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.rowActions :global(.fui-Button) { min-width: 0; }
+.open > td { border-bottom: 0; }
+.detail > td { padding: 4px 12px 18px; }
+.detail > td > div { padding: 16px 18px; border: 1px solid var(--mosaic-border-soft); border-radius: 10px; background: var(--mosaic-surface-subtle); }
+.save { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.title { margin: 0; font-size: 16px; font-weight: 600; }

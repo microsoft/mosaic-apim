@@ -255,6 +255,26 @@ describe('ModelClasses', () => {
     expect(screen.getByRole('button', { name: 'Show only models with no class' })).toHaveFocus()
   })
 
+  it('asks when Escape would drop what was typed in the editor, and closes at once when nothing was', async () => {
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'Edit classes' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Classes' })).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Edit classes' }))
+    await user.type(await screen.findByRole('textbox', { name: 'Name of class 1' }), ' tier')
+    await user.keyboard('{Escape}')
+    let question = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })
+    await user.click(within(question).getByRole('button', { name: 'Stay' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Discard unsaved changes?' })).not.toBeInTheDocument())
+    expect(screen.getByRole('textbox', { name: 'Name of class 1' })).toHaveValue('Frontier tier')
+    await user.click(screen.getByRole('textbox', { name: 'Name of class 1' }))
+    await user.keyboard('{Escape}')
+    question = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })
+    await user.click(within(question).getByRole('button', { name: 'Discard changes' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.updateModelClasses).not.toHaveBeenCalled()
+  })
+
   it('asks before a reload throws away what was typed in the editor, until it’s closed', async () => {
     const reload = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
     const user = open()

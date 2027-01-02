@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -21,14 +22,16 @@ from mosaic_api.cost_centers import (
 from mosaic_api.domain import EntitlementResource, ModelAccessSettings, Publication
 from mosaic_api.errors import ConflictError, UpstreamError
 from mosaic_api.model_adoption import Adoption, AdoptionApproval, AdoptionDismissal
-from mosaic_api.notifications import NotificationEvent
+from mosaic_api.notifications import NotificationDelivery, NotificationEvent
 from mosaic_api.repositories.base import LeaseLostError
 from mosaic_api.repositories.memory_model_adoption import InMemoryModelAdoptionRepository
 from mosaic_api.services import adoption_worker
 from mosaic_api.services.adoption_review import APPROVAL_TRIES
 from mosaic_api.services.adoption_worker import CENTERS_A_RUN
 from mosaic_api.services.cost_centers import stored_cost_center
+from mosaic_api.services.notification_email import _notification_path
 from mosaic_api.services.notifications import notification_summary, notification_title
+from mosaic_api.services.teams import _subject_path
 from test_adoption_worker import DAY, Bench, _add, bench, held
 from test_cost_centers import ok
 from test_entra_cost_center_runtime import CENTER, audit
@@ -1162,7 +1165,10 @@ async def test_the_notice_says_what_was_added_and_what_is_left(
     event = NotificationEvent.model_validate(
         {name: item for name, item in notice.items() if not name.startswith("_")}
     )
-    assert notification_title(event) == "MOSAIC: A new model was added to a cost center"
+    assert notification_title(event) == "MOSAIC: Model 001 was added to a cost center"
+    page = f"/cost-centers/{add.cost_center_id}?tab=newModels"
+    delivery = cast(NotificationDelivery, SimpleNamespace(persona="admin"))
+    assert _subject_path(event, "admin") == _notification_path(delivery, event) == page
     summary = notification_summary(event)
     assert summary.startswith(f"Model 001 was added to {add.cost_center_name}")
     assert ("apply are still required" in summary) == (access == "automatic")

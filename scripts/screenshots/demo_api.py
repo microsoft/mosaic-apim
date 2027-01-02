@@ -289,6 +289,7 @@ from PIL import Image, ImageDraw
 from pydantic import SecretStr
 
 from scripts.price_publish import pointer, sign
+from scripts.screenshots.demo_adoption import seed_new_model_rules
 from scripts.screenshots.demo_fakes import (
     AI_RESOURCE_ID,
     DEV_GATEWAY_RESOURCE_ID,
@@ -4923,6 +4924,34 @@ async def seed_government_discovery(app: FastAPI, estate: Estate) -> None:
         raise SeedError(f"Fictional Government discovery failed: {[run.findings for run in runs]}")
 
 
+async def publish_new_model(services: DemoServices, estate: Estate, name: str) -> str:
+    """Publish one more fictional model, and return its model API's ID."""
+
+    endpoint_id, deployment = {
+        "o3-mini": (estate.aoai_endpoint_id, "o3-mini"),
+        "Mistral Large": (estate.foundry_endpoint_id, "Mistral-Large-2411"),
+    }[name]
+    admin = Actor(ADMIN.object_id, TENANT_ID)
+    publication = await services.publishing.create(
+        admin,
+        PublicationCreate(
+            gateway_id=estate.gateway_id,
+            model_endpoint_id=endpoint_id,
+            deployment_name=deployment,
+            display_name=name,
+            enforcement=_tokens(per_minute=60_000),
+            governed_access=ModelAccessSettings(keys_enabled=True, entra_enabled=True),
+        ),
+    )
+    await _publish(services, admin, publication.id, name)
+    published = await services.publishing.get_publication(admin, publication.id)
+    if not published.model_api_id:
+        raise SeedError(f"{name} has no catalog model API after publishing")
+    estate.publications[name] = publication.id
+    estate.model_apis[name] = published.model_api_id
+    return published.model_api_id
+
+
 async def seed_contact_center(services: DemoServices, app: FastAPI) -> dict[str, str]:
     """Make the fictional reviewer Customer Insights' contact, with one change made and one asked.
 
@@ -5084,6 +5113,20 @@ def build_demo_app(console_port: int, portal_port: int) -> FastAPI:
     @app.post("/_demo/contact-center")
     async def add_contact_center(request: Request) -> dict[str, str]:
         return await seed_contact_center(request.app.state.demo_services, request.app)
+
+    @app.post("/_demo/new-model-rules")
+    async def add_new_model_rules(request: Request) -> dict[str, str]:
+        state = request.app.state
+        estate: Estate = state.demo_estate
+        if "o3-mini" not in estate.model_apis:
+            await seed_new_model_rules(
+                request.app,
+                state.demo_services,
+                estate,
+                Actor(ADMIN.object_id, TENANT_ID),
+                lambda name: publish_new_model(state.demo_services, estate, name),
+            )
+        return {"centerId": estate.cost_centers["CS-110"]}
 
     @asynccontextmanager
     async def demo_lifespan(demo_app: FastAPI) -> AsyncIterator[None]:
