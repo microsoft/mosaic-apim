@@ -133,10 +133,12 @@ from mosaic_api.services.model_access import (
     effective_enforcement,
     entitlement_intent_digest,
     environment_guard,
+    even_if_stopped,
     has_no_run,
     local_mutation_active,
     publication_lock,
     release_if_held,
+    release_in_order,
     save_new_run,
     save_release,
     take_lock,
@@ -893,15 +895,11 @@ class McpPublishingService:
             return await self._apply_locked(actor, publication_id, plan_id, owner)
         except BaseException:
             self._active.discard(publication_id)
-            try:
-                if publication is not None:
-                    await release_if_held(
-                        self._repository, actor.tenant_id, self._metadata_lock_id(publication),
-                        owner,
-                    )
-            finally:
-                # Also when a stop arrives while the shared lock is let go of.
-                await release_if_held(self._repository, actor.tenant_id, publication_id, owner)
+            # Recovery finds the run by the server's own lock, so that one goes last.
+            shared = [self._metadata_lock_id(publication)] if publication is not None else []
+            await release_in_order(
+                self._repository, actor.tenant_id, [*shared, publication_id], owner
+            )
             raise
 
     async def _apply_locked(
@@ -1126,15 +1124,11 @@ class McpPublishingService:
             return run
         except BaseException:
             self._active.discard(publication_id)
-            try:
-                if publication is not None:
-                    await release_if_held(
-                        self._repository, actor.tenant_id, self._metadata_lock_id(publication),
-                        owner,
-                    )
-            finally:
-                # Also when a stop arrives while the shared lock is let go of.
-                await release_if_held(self._repository, actor.tenant_id, publication_id, owner)
+            # Recovery finds the run by the server's own lock, so that one goes last.
+            shared = [self._metadata_lock_id(publication)] if publication is not None else []
+            await release_in_order(
+                self._repository, actor.tenant_id, [*shared, publication_id], owner
+            )
             raise
 
     async def list_runs(self, actor: Actor, publication_id: str) -> list[PublishRun]:
@@ -2559,8 +2553,14 @@ class McpPublishingService:
         if held == owner:
             return
         try:
-            await take_lock(self._repository, publication.tenant_id, lock_id, owner)
+            # Not ``take_lock``: two recoveries of one run have the same owner, and the one that's
+            # stopped would let go of the other's lock. An apply or an unpublish lets go itself.
+            await even_if_stopped(
+                self._repository.acquire_publication_lock(publication.tenant_id, lock_id, owner)
+            )
         except ConflictError as error:
+            if error.details.get("lockOwner") == owner:
+                return
             raise ConflictError(
                 "Another MCP apply or unpublish holds this gateway's shared metadata write lock. "
                 "Wait for it to finish; an interrupted run requires explicit recovery.",

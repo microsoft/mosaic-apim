@@ -473,6 +473,13 @@ class ModelDeploymentService:
                 await even_if_stopped(
                     self._finish(actor, endpoint, run, succeeded=False, error=STOPPED_BEFORE_START)
                 )
+            except asyncio.CancelledError as again:
+                if again.__cause__ is not None:
+                    logger.error(
+                        "model_deployment_stop_not_recorded", run_id=run.id,
+                        exc_info=again.__cause__,
+                    )
+                raise
             except Exception:
                 # The run stays as it was, and so may its lock. An operator can recover it.
                 logger.exception("model_deployment_stop_not_recorded", run_id=run.id)

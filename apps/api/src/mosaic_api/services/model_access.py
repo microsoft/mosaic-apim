@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator, Coroutine, Iterable
+from collections.abc import AsyncIterator, Coroutine, Iterable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -181,7 +181,8 @@ async def take_lock(
 ) -> None:
     """Take a lock that never expires, or leave none behind.
 
-    ``owner_id`` belongs to this one attempt, so a lock that names it can only be this one.
+    ``owner_id`` belongs to this one attempt, so a lock that names it can only be this one. Without
+    that, letting go could take the lock from another attempt.
     """
 
     try:
@@ -208,8 +209,39 @@ async def release_if_held(
 ) -> None:
     """Let go of a lock, unless its owner doesn't hold it any more."""
 
-    with suppress(ConflictError):
-        await even_if_stopped(repository.release_publication_lock(tenant_id, item_id, owner_id))
+    await release_in_order(repository, tenant_id, [item_id], owner_id)
+
+
+async def release_in_order(
+    repository: GatewayRepository, tenant_id: str, item_ids: Sequence[str], owner_id: str
+) -> None:
+    """Let go of an owner's locks, one after the other. A stop waits until all of them are done.
+
+    If one can't be let go of, the ones after it stay too. So the last is the one that recovery
+    looks for, and as long as any is held, it's there to be found.
+    """
+
+    async def release() -> None:
+        for item_id in item_ids:
+            with suppress(ConflictError):
+                await repository.release_publication_lock(tenant_id, item_id, owner_id)
+
+    try:
+        await even_if_stopped(release())
+    except asyncio.CancelledError as stop:
+        _log_kept_lock(stop, item_ids[-1], owner_id)
+        raise
+
+
+def _log_kept_lock(stop: asyncio.CancelledError, item_id: str, owner_id: str) -> None:
+    """The stop is what's reported, so nobody would hear that a lock couldn't be let go of."""
+
+    failure = stop.__cause__
+    if failure is not None and not isinstance(failure, ConflictError):
+        logger.warning(
+            "publication_lock_not_released", item_id=item_id, owner_id=owner_id,
+            error_type=type(failure).__name__,
+        )
 
 
 def gateway_mutation_scope(gateway_id: str) -> str:
@@ -442,9 +474,13 @@ async def publication_lock(
         try:
             yield owner
         finally:
-            await even_if_stopped(
-                repository.release_publication_lock(tenant_id, publication_id, owner)
-            )
+            try:
+                await even_if_stopped(
+                    repository.release_publication_lock(tenant_id, publication_id, owner)
+                )
+            except asyncio.CancelledError as stop:
+                _log_kept_lock(stop, publication_id, owner)
+                raise
     finally:
         _LOCAL_MUTATIONS.discard(owner)
 
