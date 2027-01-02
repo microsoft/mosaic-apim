@@ -13,13 +13,13 @@ from typing import Any
 import pytest
 from mosaic_api.errors import ConflictError
 from mosaic_api.model_deployments import DeploymentRecoveryRequest, deployment_lock_scope
+from mosaic_api.services import model_access, model_deployments
 from mosaic_api.services.model_access import (
     _LOCAL_MUTATIONS,
     even_if_stopped,
     local_mutation_active,
     publication_lock,
 )
-from structlog.testing import capture_logs
 from test_model_deployments import ACTOR as DEPLOYER
 from test_model_deployments import configuration, enable, estate
 from test_pool_governed import governed
@@ -85,6 +85,28 @@ def hold(
     held = Held(getattr(store, name), when, nth)
     patch.setattr(store, name, held, raising=False)
     return held
+
+
+class Logged(list[dict[str, Any]]):
+    """What the two services log, however logging is set up.
+
+    The app's setup lets a logger keep what it was first used with. If another test starts the app
+    after that, structlog's own ``capture_logs`` doesn't see what the logger logs.
+    """
+
+    def __getattr__(self, _level: str) -> Callable[..., None]:
+        return lambda event, **values: self.append({"event": event, **values})
+
+    def of(self, event: str) -> list[dict[str, Any]]:
+        return [entry for entry in self if entry["event"] == event]
+
+
+@pytest.fixture
+def logged(monkeypatch: pytest.MonkeyPatch) -> Logged:
+    logged = Logged()
+    monkeypatch.setattr(model_access, "logger", logged)
+    monkeypatch.setattr(model_deployments, "logger", logged)
+    return logged
 
 
 async def change_access(target: Target, inside: Callable[[], None] = lambda: None) -> None:
@@ -174,7 +196,7 @@ async def test_a_stop_while_a_refused_change_lets_go_leaves_no_lock(
 @pytest.mark.parametrize("change", ["apply", "unpublish"])
 @pytest.mark.parametrize("stopped", [False, True])
 async def test_a_servers_own_lock_stays_while_the_shared_one_does(
-    target: Target, monkeypatch: pytest.MonkeyPatch, change: str, stopped: bool
+    target: Target, monkeypatch: pytest.MonkeyPatch, logged: Logged, change: str, stopped: bool
 ) -> None:
     """Recovery finds the run by the server's own lock, and lets go of the shared one with it."""
 
@@ -191,7 +213,7 @@ async def test_a_servers_own_lock_stays_while_the_shared_one_does(
             raise ConnectionError("The connection was closed.")
         await let_go(tenant, item, owner)
 
-    with monkeypatch.context() as patched, capture_logs() as logs:
+    with monkeypatch.context() as patched:
         patched.setattr(target.repository, "create_publish_run", refused)
         patched.setattr(target.repository, LET_GO, unreachable)
         if stopped:
@@ -202,15 +224,15 @@ async def test_a_servers_own_lock_stays_while_the_shared_one_does(
                 await start()
     kept = target.locks()
     assert len(kept) == 2 and len(set(kept.values())) == 1, "both, for the same run"
-    assert [
-        entry["error_type"] for entry in logs if entry["event"] == "publication_lock_not_released"
-    ] == (["ConnectionError"] if stopped else [])
+    assert [entry["error_type"] for entry in logged.of("publication_lock_not_released")] == (
+        ["ConnectionError"] if stopped else []
+    )
     await target.recover(kept[target.id])
     assert target.locks() == {}
 
 
 @pytest.mark.parametrize("stopped", [False, True])
-async def test_a_second_recovery_never_lets_go_of_the_firsts_shared_lock(
+async def test_a_second_recovery_is_refused_and_never_lets_go_of_the_firsts_shared_lock(
     target: Target, monkeypatch: pytest.MonkeyPatch, stopped: bool
 ) -> None:
     """Both take it for the same run, so its owner doesn't say which of them has it."""
@@ -230,14 +252,18 @@ async def test_a_second_recovery_never_lets_go_of_the_firsts_shared_lock(
                 await later
         else:
             held.go_on.set()
-            await later
+            with pytest.raises(ConflictError, match="shared metadata write lock"):
+                await later
     assert list(target.locks().values()) == [run_id]
 
 
 @pytest.mark.parametrize("change", ["apply", "unpublish"])
+@pytest.mark.parametrize("asked_again", [False, True])
 async def test_a_shared_lock_whose_answer_was_lost_is_let_go_of(
-    target: Target, monkeypatch: pytest.MonkeyPatch, change: str
+    target: Target, monkeypatch: pytest.MonkeyPatch, change: str, asked_again: bool
 ) -> None:
+    """Also if the store's client asked again, and the lock it had just saved refused it."""
+
     if target.kind != "mcp":
         pytest.skip("Only MCP servers share a lock")
     await target.publish()
@@ -246,11 +272,13 @@ async def test_a_shared_lock_whose_answer_was_lost_is_let_go_of(
     async def no_answer(tenant: str, item: str, owner: str) -> None:
         await take(tenant, item, owner)
         if item != target.id:
+            if asked_again:
+                await take(tenant, item, owner)
             raise ConnectionError("The connection was closed.")
 
     with monkeypatch.context() as patched:
         patched.setattr(target.repository, TAKE, no_answer)
-        with pytest.raises(ConnectionError):
+        with pytest.raises(ConflictError if asked_again else ConnectionError):
             await start()
     assert target.locks() == {}
 
@@ -380,12 +408,12 @@ async def test_a_stop_is_still_a_stop_if_the_lock_cant_be_let_go_of(
 
 @pytest.mark.parametrize("letting_go", ["after taking", "at the end"])
 async def test_a_second_stop_doesnt_hide_that_a_lock_was_kept(
-    published: Target, monkeypatch: pytest.MonkeyPatch, letting_go: str
+    published: Target, monkeypatch: pytest.MonkeyPatch, logged: Logged, letting_go: str
 ) -> None:
     async def unreachable(*_args: Any) -> None:
         raise ConnectionError("The connection was closed.")
 
-    with monkeypatch.context() as patched, capture_logs() as logs:
+    with monkeypatch.context() as patched:
         patched.setattr(published.repository, LET_GO, unreachable)
         release = hold(patched, published.repository, LET_GO, "before")
         if letting_go == "after taking":
@@ -397,14 +425,14 @@ async def test_a_second_stop_doesnt_hide_that_a_lock_was_kept(
         await release.stop(running)
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(running, timeout=10)
-    [kept] = [entry for entry in logs if entry["event"] == "publication_lock_not_released"]
+    [kept] = logged.of("publication_lock_not_released")
     assert kept["error_type"] == "ConnectionError"
     assert {kept["item_id"]: kept["owner_id"]} == published.locks()
 
 
 @pytest.mark.parametrize("stopped_again", [False, True])
 async def test_a_deployment_whose_stop_cant_be_recorded_still_stops_and_can_be_recovered(
-    estate: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, stopped_again: bool
+    estate: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, logged: Logged, stopped_again: bool
 ) -> None:
     fake, repository, gateways, _, service, endpoint = estate
     await enable(estate)
@@ -413,7 +441,7 @@ async def test_a_deployment_whose_stop_cant_be_recorded_still_stops_and_can_be_r
     async def unreachable(*_args: Any) -> None:
         raise ConnectionError("The connection was closed.")
 
-    with monkeypatch.context() as patched, capture_logs() as logs:
+    with monkeypatch.context() as patched:
         patched.setattr(repository, "save_model_deployment_run", unreachable)
         recording = hold(patched, repository, "save_model_deployment_run", "before")
         held = hold(patched, repository, "save_endpoint", "after")
@@ -424,7 +452,7 @@ async def test_a_deployment_whose_stop_cant_be_recorded_still_stops_and_can_be_r
         recording.go_on.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(running, timeout=10)
-    assert [entry["event"] for entry in logs].count("model_deployment_stop_not_recorded") == 1
+    assert len(logged.of("model_deployment_stop_not_recorded")) == 1
     [run] = await service.list_runs(DEPLOYER, endpoint.id)
     scope = deployment_lock_scope(endpoint)
     assert await gateways.get_publication_lock(DEPLOYER.tenant_id, scope) == run.id

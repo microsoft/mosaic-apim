@@ -2553,14 +2553,13 @@ class McpPublishingService:
         if held == owner:
             return
         try:
-            # Not ``take_lock``: two recoveries of one run have the same owner, and the one that's
-            # stopped would let go of the other's lock. An apply or an unpublish lets go itself.
+            # Not ``take_lock``: two recoveries of one run have the same owner, so a lock that names
+            # it can be the other one's. That one isn't let go of here, and it doesn't let this one
+            # in. An apply or an unpublish lets go of its own.
             await even_if_stopped(
                 self._repository.acquire_publication_lock(publication.tenant_id, lock_id, owner)
             )
         except ConflictError as error:
-            if error.details.get("lockOwner") == owner:
-                return
             raise ConflictError(
                 "Another MCP apply or unpublish holds this gateway's shared metadata write lock. "
                 "Wait for it to finish; an interrupted run requires explicit recovery.",
