@@ -76,6 +76,8 @@ export function NewModelSettings() {
     change({ classes: order.filter((key) => next.has(key)).map((key) => ({ classKey: key, most: next.get(key)! })) })
   }
   function discard() { save.reset(); setDraft(null) }
+  // A refetch that fails doesn't throw. What was changed goes only once the latest is here.
+  const loadLatest = () => void settings.refetch().then((latest) => { if (latest.isSuccess) discard() })
   const turn = (enabled: boolean) => save.mutate({ kind: 'switch', base, enabled, bounds: base.bounds })
 
   return <WorkspaceLeaveGuard dirty={dirty} pending={save.isPending}>{() => <div className={shared.stack}>
@@ -98,7 +100,8 @@ export function NewModelSettings() {
     </div>
     {stale ? <MessageBar intent="warning" politeness="assertive" layout="multiline"><MessageBarBody>
       <strong>Someone else changed these settings since you opened them, so nothing was saved.</strong> Load the latest, then make your changes again.{' '}
-      <Button size="small" onClick={() => void settings.refetch().then(discard)}>Load the latest</Button>
+      <Button size="small" onClick={loadLatest}>Load the latest</Button>
+      {settings.isRefetchError && <Text block>The latest settings couldn’t be loaded. Your changes are still here. Try again.</Text>}
     </MessageBarBody></MessageBar> : save.isError && <ErrorState context="action" title="Not saved" error={save.error} />}
     <section className={shared.card} aria-labelledby={headingId} data-workspace-editor>
       <h3 id={headingId} className={styles.title}>What rules may do</h3>

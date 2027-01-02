@@ -40,6 +40,7 @@ function useAdds(status: AdoptionStatus[], costCenterId?: string) {
 
 interface Outcome { intent: 'success' | 'warning' | 'error'; title: string; text: string; apply?: Adoption }
 type Action = 'approve' | 'check' | 'dismiss'
+const PREPARING = 'MOSAIC is still preparing access for the group. It tries again every five minutes.'
 
 function outcomeOf(action: Action, before: Adoption, after: Adoption): Outcome {
   const where = `${before.modelName} for ${before.costCenterName}`
@@ -47,7 +48,11 @@ function outcomeOf(action: Action, before: Adoption, after: Adoption): Outcome {
     return { intent: 'warning', title: `${where} is no longer needed.`, text: after.history.at(-1)?.note ?? 'The model or the cost center changed.' }
   }
   if (action === 'approve') {
-    return { intent: 'success', title: `${before.modelName} was added to ${before.costCenterName}.`, text: '', apply: after.access === 'automatic' ? after : undefined }
+    // Until the group has its grant, the plan wouldn't give anyone access.
+    return {
+      intent: 'success', title: `${before.modelName} was added to ${before.costCenterName}.`,
+      text: after.accessSynced === false ? PREPARING : '', apply: after.accessSynced ? after : undefined,
+    }
   }
   if (action === 'dismiss') return { intent: 'success', title: `${where} was dismissed.`, text: 'Nothing was added.' }
   return after.status === 'blocked'
@@ -100,7 +105,7 @@ function AddDetail({ add, labels, busy, onCheck }: { add: Adoption; labels: Read
       {add.decidedAt && <div><dt>{STATUS_LABELS[add.status]}</dt><dd>{shortTime(add.decidedAt)}</dd></div>}
     </dl>
     {add.access === 'automatic' && open && <Text>After you approve, someone still applies the plan to the gateway. Nobody can call the model until then.</Text>}
-    {add.status === 'added' && add.accessSynced === false && <Text>MOSAIC is still preparing access for the group. It tries again every five minutes.</Text>}
+    {add.status === 'added' && add.accessSynced === false && <Text>{PREPARING}</Text>}
     {add.status === 'added' && add.accessSynced && <Text>Nobody can call the model until the plan is applied. <ApplyLink add={add} /></Text>}
     {open && <div><Button size="small" disabled={busy} onClick={onCheck}>Check again</Button></div>}
     <details className={shared.technical} onToggle={(event) => setTechnical(event.currentTarget.open)}><summary>Technical details</summary>

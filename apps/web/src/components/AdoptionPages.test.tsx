@@ -95,6 +95,17 @@ describe('what waits for approval', () => {
     expect(screen.getByRole('heading', { name: /New models that/ })).toHaveFocus()
   })
 
+  it('offers the plan only once the group’s access is ready', async () => {
+    const automatic = add('a', { access: 'automatic' })
+    listed([automatic])
+    api.approveAdoption.mockResolvedValue({ ...automatic, status: 'added', accessSynced: false })
+    const user = open(<NewModelAdds />)
+    await user.click(await screen.findByRole('button', { name: /^Approve/ }))
+    expect(await screen.findByText('Phi-4 was added to Customer Support.')).toBeVisible()
+    expect(screen.getByText(/MOSAIC is still preparing access for the group/)).toBeVisible()
+    expect(screen.queryByRole('link', { name: 'Review and apply the gateway plan' })).not.toBeInTheDocument()
+  })
+
   it('shows what changed when an approval is refused, and approves that the next time', async () => {
     listed([add('a')])
     api.approveAdoption.mockImplementationOnce(async () => {
@@ -223,6 +234,12 @@ describe('a cost center’s rules', () => {
     await user.click(button('Save rules'))
     expect(await screen.findByText(/Someone else changed these rules/)).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Save rules' })).not.toBeInTheDocument()
+    // What was typed stays until the latest has loaded.
+    api.getAdoptionPolicy.mockRejectedValue(new ApiError('Unavailable', 503))
+    await user.click(button('Load the latest rules'))
+    expect(await screen.findByText(/couldn’t be loaded. Your changes are still here/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Remove Bigger models' })).not.toBeInTheDocument()
+    expect(screen.getByText(/Someone else changed these rules/)).toBeVisible()
     api.getAdoptionPolicy.mockResolvedValue({ ...policy, rules: [second], version: 'v9' })
     await user.click(button('Load the latest rules'))
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Small models' })).not.toBeInTheDocument())
@@ -314,6 +331,12 @@ describe('what rules may do', () => {
     await user.click(await screen.findByRole('switch', { name: 'The cost center must have a budget' }))
     await user.click(button('Save'))
     expect(await screen.findByText(/Someone else changed these settings/)).toBeVisible()
+    api.getAdoptionSettings.mockRejectedValue(new ApiError('Unavailable', 503))
+    await user.click(button('Load the latest'))
+    expect(await screen.findByText(/couldn’t be loaded. Your changes are still here/)).toBeVisible()
+    expect(screen.getByRole('switch', { name: 'The cost center must have a budget' })).not.toBeChecked()
+    expect(screen.getByText(/Someone else changed these settings/)).toBeVisible()
+    api.getAdoptionSettings.mockResolvedValue({ ...settings, revision: 9 })
     await user.click(button('Load the latest'))
     await waitFor(() => expect(screen.getByRole('switch', { name: 'The cost center must have a budget' })).toBeChecked())
   })

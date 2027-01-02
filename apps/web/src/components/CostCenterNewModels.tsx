@@ -215,6 +215,8 @@ export function CostCenterNewModels({ costCenter }: { costCenter: CostCenter }) 
     setSelected(id)
   }
   function discard() { save.reset(); setDraft(null); setPreviewed(null); setSelected(null) }
+  // A refetch that fails doesn't throw. What was typed goes only once the latest is here.
+  const loadLatest = () => void policy.refetch().then((latest) => { if (latest.isSuccess) discard() })
   const turn = (on: boolean) => save.mutate({ kind: 'switch', base, rules: savedRules, enabled: on })
 
   return <WorkspaceLeaveGuard dirty={dirty} pending={busy}>{() => <div className={shared.stack}>
@@ -279,7 +281,8 @@ export function CostCenterNewModels({ costCenter }: { costCenter: CostCenter }) 
       </table></div>}
       {stale ? <MessageBar intent="warning" politeness="assertive" layout="multiline"><MessageBarBody>
         <strong>Someone else changed these rules since you opened them, so nothing was saved.</strong> Load the latest rules, then make your changes again.{' '}
-        <Button size="small" onClick={() => void policy.refetch().then(discard)}>Load the latest rules</Button>
+        <Button size="small" onClick={loadLatest}>Load the latest rules</Button>
+        {policy.isRefetchError && <Text block>The latest rules couldn’t be loaded. Your changes are still here. Try again.</Text>}
       </MessageBarBody></MessageBar>
         : save.isError && (problemsOf(save.error).length > 0 ? <MessageBar intent="error" politeness="assertive" layout="multiline"><MessageBarBody>
           <strong>Not saved. These rules go past what Settings allow.</strong>
