@@ -443,10 +443,13 @@ working for a while beside the new one.
 ### A lock whose run was never saved
 
 An apply or an unpublish takes the lock first, checks everything, and then saves its run. Only after
-that does it write to API Management. If its process stops before the save, the lock's `ownerId`
-starts with `publishrun_`, but no run has that ID. Every later change to that model, MCP server or
-pool is then refused, even one that turns access off. The refusal names the publication as `id` and
-the lock's owner as `lockOwner`.
+that does it write to API Management. If its process is ended before the save and gets no chance to
+let go, as in a crash, the lock's `ownerId` starts with `publishrun_`, but no run has that ID. Every
+later change to that model, MCP server or pool is then refused, even one that turns access off. The
+refusal names the publication as `id` and the lock's owner as `lockOwner`.
+
+A restart of the API doesn't leave such a lock. A change that's stopped while it takes the lock, or
+while it lets go of it, finishes that one step first.
 
 To release it:
 
@@ -478,3 +481,29 @@ MOSAIC settles it when it releases the lock, not when it looks:
 - If the old process was still running after all, it stops before it saves or writes anything.
 - If somebody changed the publication in the meantime, the release is refused and nothing is
   overwritten.
+
+### A lock that a change of access left behind
+
+A change of who can use a model, MCP server or pool holds the same lock for a moment. So does
+reading, creating, rotating or deleting a key, and so do MOSAIC's background jobs, such as the one
+that gives a cost center's members a model once it's approved. The `ownerId` of such a lock starts with `mutation_`, and it never has a
+run.
+
+MOSAIC lets go of this lock even if the API is restarted in that moment, or a background job runs
+out of time. The lock can stay in two cases only:
+
+- The process is ended with no chance to finish, as when it crashes or its host is stopped by force.
+- MOSAIC's database can't be reached while the lock is let go of.
+
+Every later change is then refused, as for a lock without a run. A background job that needs the
+lock reports the same refusal each time it runs, until the lock is released.
+
+To release it, follow the same three steps. With `confirmQuiesced:false` the answer has no `planId`,
+and it says that the process may still be running. No apply or unpublish was going on. The only
+requests that such a change sends to API Management to change something are for a person's key: to
+create it, rotate it or delete it. If somebody was doing that, look at the key's subscription in API
+Management before you confirm, and make sure that it isn't changing any more.
+
+What happens then is the same as for a lock without a run. Afterward, check whether the change that
+was being made is there, and make it again if it isn't. For a key, rotate it or delete it if you
+aren't sure which value is the current one.

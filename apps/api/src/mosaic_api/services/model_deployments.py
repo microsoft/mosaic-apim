@@ -53,7 +53,7 @@ from mosaic_api.model_deployments import (
 )
 from mosaic_api.repositories import GatewayRepository, ModelEndpointRepository
 from mosaic_api.services.directory import Actor
-from mosaic_api.services.model_access import scope_lease
+from mosaic_api.services.model_access import even_if_stopped, scope_lease, take_lock
 from mosaic_api.services.model_endpoints import ModelEndpointService
 
 logger = structlog.get_logger()
@@ -63,6 +63,10 @@ _SUPPORTED = {ModelProvider.AZURE_OPENAI, ModelProvider.AZURE_AI_FOUNDRY}
 _CATALOGUE_ONLY = (
     "Azure quota and capacity checks do not reserve capacity. Provisioning can still be refused "
     "if Azure availability changes. Deploying does not publish through API Management."
+)
+STOPPED_BEFORE_START = (
+    "The API stopped before this deployment started. Nothing was sent to Azure. Review a new "
+    "plan to try again."
 )
 
 
@@ -454,13 +458,31 @@ class ModelDeploymentService:
                     or current.name != target.endpoint_name
                 ):
                     raise ConflictError("The endpoint changed; create and review a new plan")
-                await self._gateways.acquire_publication_lock(actor.tenant_id, scope, run_id)
+                await take_lock(self._gateways, actor.tenant_id, scope, run_id)
                 endpoint = await self._repository.save_endpoint(
                     current.model_copy(update={"updated_at": utc_now()}),
                     self._audit(actor, "modelDeployment.locked", run_id, endpoint_id),
                 )
         except DomainError as error:
             await self._finish(actor, endpoint, run, succeeded=False, error=error.message)
+            raise
+        except asyncio.CancelledError:
+            # Only the worker writes to Azure, and it starts below. What runs above is MOSAIC's own
+            # records, so nothing was sent and there's nothing to recover.
+            try:
+                await even_if_stopped(
+                    self._finish(actor, endpoint, run, succeeded=False, error=STOPPED_BEFORE_START)
+                )
+            except asyncio.CancelledError as again:
+                if again.__cause__ is not None:
+                    logger.error(
+                        "model_deployment_stop_not_recorded", run_id=run.id,
+                        exc_info=again.__cause__,
+                    )
+                raise
+            except Exception:
+                # The run stays as it was, and so may its lock. An operator can recover it.
+                logger.exception("model_deployment_stop_not_recorded", run_id=run.id)
             raise
         self._active.add(run.id)
         task = asyncio.create_task(

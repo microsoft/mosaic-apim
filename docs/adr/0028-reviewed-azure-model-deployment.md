@@ -105,3 +105,11 @@ reads. Operators grant those separately; MOSAIC never elevates itself. Partner t
 availability, sovereign-cloud model availability, Azure policy, and commercial charges remain
 Azure's authority. The UI reports those blockers and separates remote provisioning from refresh,
 publication, gateway inference readiness, and billing.
+
+## Amendment 2027-01-01: A deployment that's stopped before it starts
+
+The run is saved before its lock is taken, so a lock always has a run to recover. If the API was stopped after that and
+before the deployment's worker started, the run stayed pending and could keep the account's lock, until an administrator
+had confirmed twice that nothing was going on. Only the worker writes to Azure. So such a run is now recorded as failed,
+with the reason that nothing was sent, and the lock is let go of. Its plan can't be used again. A process that's killed
+at that moment still leaves the run and its lock, and recovery is as described above.

@@ -357,3 +357,20 @@ its old policy would need its proof again. MCP servers keep their own recovery f
 the copy in memory is lost. The gateway keeps whatever it had at that moment, which can be the refusal, the new
 policy or the old one. Access to the model or pool reads as unknown, and stays locked until an administrator runs
 recovery, which refuses every call.
+
+## Amendment 2027-01-01: A stop no longer leaves a lock behind
+
+A publication's lock never expires, because a write to API Management can outlive the process that sent it. Taking the
+lock and letting go of it are one call to the database each. A job that was stopped inside one of those calls could
+leave the lock behind, and every later change was refused, even one that turns access off. A restart of the API stops
+jobs, and so does a scheduled job's time limit.
+
+- **Those two calls now run to their end, and the job stops right after.** A lock that was taken just before the stop
+  is let go of again. The same holds if the database saved the lock and its answer was lost.
+- **A process that's killed can still leave a lock,** and so can a database that can't be reached at that moment. The
+  recovery stays as it is, and so does the rule that an administrator confirms it. See
+  [Recovering an interrupted operation](../access.md#recovering-an-interrupted-operation).
+- **A run that has started keeps its lock when it's stopped,** as before, because its writes may still be going on.
+
+**What we didn't choose.** A lock that expires would let a second change start while the first one's writes are still
+going on. A time limit on the two calls would bring back the lock that nobody lets go of.
